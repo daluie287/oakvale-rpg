@@ -1,0 +1,8 @@
+node_modules
+dist
+*.tsbuildinfo
+data/
+*.db
+*.db-journal
+.env
+.DS_Store

@@ -1,0 +1,182 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Player } from '../engine/player.ts';
+import { SKILL_NAMES } from '../engine/xp.ts';
+import { useGameState } from '../game/useGameState.ts';
+import { api } from '../lib/api.ts';
+import { createSaveScheduler, type SaveScheduler } from '../lib/saveScheduler.ts';
+import { localSave, saveGuest, saveServerBackup, type Session, type Settings } from '../lib/storage.ts';
+import Hud, { type SyncStatus } from './Hud.tsx';
+import SettingsModal from './SettingsModal.tsx';
+import TabBar, { type TabId } from './TabBar.tsx';
+import BagBankTab from './tabs/BagBankTab.tsx';
+import CombatTab from './tabs/CombatTab.tsx';
+import GearShopTab from './tabs/GearShopTab.tsx';
+import PartyQuestTab from './tabs/PartyQuestTab.tsx';
+import SkillsTab from './tabs/SkillsTab.tsx';
+import { usedSlots, INVENTORY_SIZE } from '../engine/inventory.ts';
+
+/** Cloud save: debounce changes, but never wait longer than SERVER_SAVE_MAX_WAIT while dirty. */
+const SERVER_SAVE_DEBOUNCE = 2000;
+const SERVER_SAVE_MAX_WAIT = 8000;
+
+export default function Game({ session, initial, settings, onSettings, onLogout }: {
+  session: Session; initial: Player; settings: Settings; onSettings: (s: Settings) => void; onLogout: () => void;
+}) {
+  const [tab, setTab] = useState<TabId>('world');
+  const [showSettings, setShowSettings] = useState(false);
+  const [sync, setSync] = useState<SyncStatus>(session.mode === 'server' ? 'synced' : 'local');
+  const latest = useRef(initial);
+  const localTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const persistLocal = useCallback(() => {
+    const p = latest.current;
+    if (session.mode === 'server') saveServerBackup(session.username, p);
+    else if (session.guest) saveGuest(p);
+    else localSave(session.username, p);
+  }, [session]);
+
+  // One scheduler per session: serializes PUTs and guarantees a save at least every 8 s while dirty.
+  const schedulerRef = useRef<SaveScheduler | null>(null);
+  useEffect(() => {
+    if (session.mode !== 'server') return;
+    const sched = createSaveScheduler({
+      debounceMs: SERVER_SAVE_DEBOUNCE,
+      maxWaitMs: SERVER_SAVE_MAX_WAIT,
+      save: async ({ keepalive }) => {
+        setSync('saving');
+        try {
+          await api.putSave(session.serverUrl, session.token, latest.current, { keepalive });
+          setSync('synced');
+        } catch (e) {
+          setSync('offline');
+          throw e;
+        }
+      },
+    });
+    schedulerRef.current = sched;
+    // Anything changed before the scheduler existed (e.g. a fast first tick) still gets saved.
+    if (latest.current !== initial) sched.markDirty();
+    return () => {
+      void sched.flush({ keepalive: true });
+      sched.dispose();
+      if (schedulerRef.current === sched) schedulerRef.current = null;
+    };
+  }, [session]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pushServer = useCallback(() => {
+    const sched = schedulerRef.current;
+    if (!sched) return Promise.resolve();
+    sched.markDirty();
+    return sched.flush();
+  }, []);
+
+  const onChange = useCallback(
+    (p: Player) => {
+      latest.current = p;
+      if (localTimer.current) clearTimeout(localTimer.current);
+      localTimer.current = setTimeout(persistLocal, 600);
+      schedulerRef.current?.markDirty();
+    },
+    [persistLocal],
+  );
+
+  const game = useGameState(initial, onChange);
+
+  // Flush saves when the app is backgrounded / closed (iOS kills tabs aggressively).
+  useEffect(() => {
+    const flush = () => {
+      persistLocal();
+      // keepalive lets the PUT outlive the page; serialized behind any in-flight save.
+      void schedulerRef.current?.flush({ keepalive: true });
+    };
+    const onVis = () => document.visibilityState === 'hidden' && flush();
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, [persistLocal]);
+
+  // Retry server sync periodically when offline.
+  useEffect(() => {
+    if (session.mode !== 'server' || sync !== 'offline') return;
+    const iv = setInterval(() => void pushServer(), 15000);
+    return () => clearInterval(iv);
+  }, [session.mode, sync, pushServer]);
+
+  const toggle3D = () => onSettings({ ...settings, use3D: !settings.use3D });
+  const webglFail = useCallback(() => {
+    game.toast('3D unavailable — switched to 2D mode.', 'bad');
+    onSettings({ ...settings, use3D: false });
+  }, [game, onSettings, settings]);
+
+  const full = usedSlots(game.player.inventory) >= INVENTORY_SIZE;
+
+  return (
+    <div className="min-h-full flex flex-col overflow-x-hidden">
+      <Hud
+        player={game.player}
+        use3D={settings.use3D}
+        onToggle3D={toggle3D}
+        sync={sync}
+        serverMode={session.mode === 'server'}
+        onSettings={() => (sync === 'offline' ? void pushServer() : setShowSettings(true))}
+      />
+
+      <main className="flex-1 w-full max-w-2xl mx-auto px-2 pt-2 pb-[calc(72px+env(safe-area-inset-bottom))] pl-safe pr-safe">
+        {tab === 'world' && <CombatTab game={game} use3D={settings.use3D} onWebGLFail={webglFail} />}
+        {tab === 'skills' && <SkillsTab game={game} session={session} />}
+        {tab === 'bag' && <BagBankTab game={game} />}
+        {tab === 'gear' && <GearShopTab game={game} />}
+        {tab === 'party' && <PartyQuestTab game={game} session={session} use3D={settings.use3D} onWebGLFail={webglFail} />}
+        <button className="mt-3 w-full text-xs text-parch-dim underline min-h-[44px]" onClick={() => setShowSettings(true)}>
+          Settings · Save export/import · Log out
+        </button>
+      </main>
+
+      <TabBar tab={tab} onTab={setTab} badges={full ? { bag: 'FULL' } : undefined} />
+
+      {/* Toasts */}
+      <div className="fixed top-[calc(64px+env(safe-area-inset-top))] inset-x-0 z-40 flex flex-col items-center gap-1 pointer-events-none px-3">
+        {game.toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`toast panel px-3 py-1.5 text-sm max-w-sm text-center ${t.kind === 'bad' ? 'text-[#ff8a7a]' : t.kind === 'loot' ? 'text-gold' : t.kind === 'good' ? 'text-[#9fe0a0]' : 'text-parch'}`}
+          >
+            {t.text}
+          </div>
+        ))}
+      </div>
+
+      {/* Level-up celebration */}
+      {game.levelUp && (
+        <div key={game.levelUp.id} className="fixed inset-x-0 top-[30%] z-50 flex justify-center pointer-events-none px-4">
+          <div className="levelup panel px-6 py-4 text-center">
+            <div className="title-gold text-2xl font-bold">Level Up!</div>
+            <div className="text-parch mt-1">
+              {SKILL_NAMES[game.levelUp.skill]} is now level <span className="text-gold font-bold text-xl">{game.levelUp.level}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onSettings={onSettings}
+          onClose={() => setShowSettings(false)}
+          player={game.player}
+          session={session}
+          onImport={(p) => game.setPlayer({ ...p, name: session.mode === 'server' ? session.username : p.name })}
+          onLogout={() => {
+            persistLocal();
+            void schedulerRef.current?.flush({ keepalive: true });
+            onLogout();
+          }}
+        />
+      )}
+    </div>
+  );
+}

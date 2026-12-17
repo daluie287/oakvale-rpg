@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: oakvale-rpg
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: SESSION_SECRET
+        generateValue: true
+      # The free plan has no persistent disk: the SQLite file below lives on the
+      # ephemeral filesystem and is wiped on every deploy/restart. To keep saves,
+      # upgrade to a paid plan, attach a disk (e.g. mountPath: /var/data) and set
+      # DB_PATH=/var/data/oakvale.db.
+      - key: DB_PATH
+        value: ./data/oakvale.db

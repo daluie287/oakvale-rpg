@@ -1,0 +1,159 @@
+import { useMemo } from 'react';
+import { maxHit, playerMelee, STYLE_INFO } from '../../engine/combat.ts';
+import { getItem } from '../../engine/items.ts';
+import { getMonster, ZONES } from '../../engine/monsters.ts';
+import { maxHp, playerCombatLevel, type CombatStyle } from '../../engine/player.ts';
+import { gearTints, type GameApi } from '../../game/useGameState.ts';
+import { ItemIcon, MonsterGlyph, UiIcon } from '../Icons.tsx';
+import { Bar, Panel, Toggle } from '../ui.tsx';
+import Viewport from '../Viewport.tsx';
+import type { ViewEntity } from '../viewportTypes.ts';
+
+export function ChatBox({ messages }: { messages: { id: number; text: string; color?: string }[] }) {
+  return (
+    <div className="panel p-2 h-28 overflow-y-auto scroll-thin flex flex-col-reverse font-mono text-[12px] leading-snug">
+      <div>
+        {messages.slice(-25).map((m) => (
+          <div key={m.id} style={{ color: m.color ?? '#e8dcc8' }}>
+            {m.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi; use3D: boolean; onWebGLFail: () => void }) {
+  const { player, spawns, targetKey, zone } = game;
+  const gear = useMemo(() => gearTints(player), [player.equipment]); // eslint-disable-line react-hooks/exhaustive-deps
+  const entities = useMemo<ViewEntity[]>(
+    () =>
+      spawns.map((s) => {
+        const m = getMonster(s.monsterId);
+        return { key: s.key, kind: 'monster', monsterId: s.monsterId, name: m.name, hp: s.hp, maxHp: m.hp, level: m.level, dead: s.dead };
+      }),
+    [spawns],
+  );
+  const mhp = maxHp(player);
+  const fighting = game.activity.type === 'combat';
+  const target = spawns.find((s) => s.key === targetKey);
+  const foods = player.inventory
+    .map((s, i) => ({ s, i }))
+    .filter(({ s }) => s && getItem(s.id).kind === 'food')
+    .reduce<{ id: string; slot: number; count: number }[]>((acc, { s, i }) => {
+      const e = acc.find((a) => a.id === s!.id);
+      if (e) e.count++;
+      else acc.push({ id: s!.id, slot: i, count: 1 });
+      return acc;
+    }, []);
+  const combat = playerCombatLevel(player);
+
+  return (
+    <div className="flex flex-col gap-2">
+      {/* Zone picker */}
+      <div className="flex gap-1.5 overflow-x-auto scroll-thin -mx-1 px-1 pb-1">
+        {ZONES.map((z) => (
+          <button key={z.id} className={`btn shrink-0 text-xs px-2.5 ${zone === z.id ? 'btn-active' : ''}`} onClick={() => game.setZone(z.id)}>
+            {z.name}
+            <span className={`ml-1 font-mono ${combat >= z.recommended ? 'text-heal' : 'text-crimson'}`}>{z.recommended}+</span>
+          </button>
+        ))}
+      </div>
+
+      {/* World viewport */}
+      <div className="panel overflow-hidden p-0 h-[46vh] min-h-[280px] max-h-[520px]">
+        <Viewport
+          use3D={use3D}
+          onWebGLFail={onWebGLFail}
+          zone={zone}
+          entities={entities}
+          player={{ name: player.name, hp: player.hp, maxHp: mhp, gear }}
+          targetKey={targetKey}
+          onTarget={game.target}
+          fx={game.fx}
+          walkToTarget
+          progress={fighting ? game.progress : undefined}
+        />
+      </div>
+
+      {/* Quick targets */}
+      <div className="grid grid-cols-3 gap-1.5">
+        {spawns.map((s) => {
+          const m = getMonster(s.monsterId);
+          const selected = s.key === targetKey;
+          return (
+            <button
+              key={s.key}
+              className={`btn flex items-center gap-1 px-1.5 py-1 text-left ${selected ? 'btn-active' : ''}`}
+              disabled={s.dead}
+              onClick={() => game.target(s.key)}
+            >
+              <MonsterGlyph shape={m.shape} color={m.color} size={30} />
+              <span className="flex-1 min-w-0">
+                <span className="block text-[11px] leading-tight truncate">{m.name}</span>
+                <span className="block text-[10px] font-mono text-parch-dim">{s.dead ? 'respawning\u2026' : `Lv ${m.level} \u00b7 ${s.hp}/${m.hp}`}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Status & actions */}
+      <Panel>
+        <div className="flex items-center gap-2 mb-2">
+          <UiIcon name="heart" size={16} />
+          <div className="flex-1">
+            <Bar value={player.hp} max={mhp} height={14} label={`${player.hp} / ${mhp}`} />
+          </div>
+          {target && (
+            <div className="flex-1">
+              <Bar value={target.hp} max={getMonster(target.monsterId).hp} height={14} label={getMonster(target.monsterId).name} />
+            </div>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5 mb-2">
+          {(Object.keys(STYLE_INFO) as CombatStyle[]).map((st) => (
+            <button
+              key={st}
+              className={`btn text-xs px-1 flex flex-col items-center justify-center leading-tight ${player.combatStyle === st ? 'btn-active' : ''}`}
+              onClick={() => game.setPlayer((p) => ({ ...p, combatStyle: st }))}
+            >
+              <span>{STYLE_INFO[st].label}</span>
+              <span className="text-[9px] text-parch-dim font-normal">{STYLE_INFO[st].desc}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-1.5 flex-wrap items-center">
+          <Toggle on={player.autoEat} onChange={(v) => game.setPlayer((p) => ({ ...p, autoEat: v }))} label="Auto-Eat <40%" />
+          <Toggle on={game.autoFight} onChange={game.setAutoFight} label="Auto-Fight" />
+          <button className="btn btn-red ml-auto flex items-center gap-1" onClick={game.flee} disabled={!fighting}>
+            <UiIcon name="run" size={18} /> Flee
+          </button>
+        </div>
+        <div className="mt-2 text-[11px] font-mono text-parch-dim">
+          Max hit {maxHit(playerMelee(player))} · Style XP → {STYLE_INFO[player.combatStyle].skill}
+        </div>
+      </Panel>
+
+      {/* Food */}
+      <Panel title="Food" right={<span className="text-xs text-parch-dim">tap to eat</span>}>
+        {foods.length === 0 ? (
+          <p className="text-sm text-parch-dim">No food in your inventory. Cook some fish or buy bread at the store.</p>
+        ) : (
+          <div className="flex gap-1.5 flex-wrap">
+            {foods.map((f) => (
+              <button key={f.id} className="btn flex items-center gap-1 px-2" onClick={() => game.eat(f.slot)}>
+                <ItemIcon id={f.id} size={26} />
+                <span className="text-xs">
+                  {getItem(f.id).name} <span className="text-heal">+{getItem(f.id).heal}</span> <span className="text-parch-dim">×{f.count}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <ChatBox messages={game.messages} />
+    </div>
+  );
+}

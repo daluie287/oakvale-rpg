@@ -1,0 +1,129 @@
+import type { SkillId } from './xp.ts';
+
+export type EquipSlot = 'weapon' | 'shield' | 'helm' | 'body' | 'legs';
+export const EQUIP_SLOTS: EquipSlot[] = ['weapon', 'shield', 'helm', 'body', 'legs'];
+export type ItemKind = 'gear' | 'food' | 'raw' | 'log' | 'resource' | 'gem' | 'trophy' | 'junk';
+
+export interface Bonuses {
+  att: number;
+  str: number;
+  def: number;
+}
+
+export interface ItemDef {
+  id: string;
+  name: string;
+  kind: ItemKind;
+  stackable: boolean;
+  /** Base value in GP. Shops buy at full value and sell-back pays SELL_RATIO. */
+  value: number;
+  heal?: number;
+  slot?: EquipSlot;
+  tier?: TierId;
+  bonuses?: Bonuses;
+  req?: { skill: SkillId; level: number };
+  /** Hex colour used for icons and 3D tints. */
+  color: string;
+  icon: IconId;
+  desc?: string;
+}
+
+export type IconId =
+  | 'sword' | 'shield' | 'helm' | 'body' | 'legs' | 'fish' | 'meat' | 'log' | 'feather'
+  | 'bone' | 'hide' | 'gem' | 'trophy' | 'bread' | 'burnt' | 'crown' | 'coins';
+
+export const TIERS = ['bronze', 'iron', 'steel', 'mithril', 'adamant', 'rune'] as const;
+export type TierId = (typeof TIERS)[number];
+
+export const TIER_INFO: Record<TierId, { name: string; level: number; power: number; value: number; color: string }> = {
+  bronze: { name: 'Bronze', level: 1, power: 4, value: 20, color: '#b0763a' },
+  iron: { name: 'Iron', level: 5, power: 8, value: 60, color: '#8e8a86' },
+  steel: { name: 'Steel', level: 12, power: 14, value: 180, color: '#c3c7cc' },
+  mithril: { name: 'Mithril', level: 20, power: 22, value: 500, color: '#4a5fa8' },
+  adamant: { name: 'Adamant', level: 30, power: 32, value: 1400, color: '#3f8a52' },
+  rune: { name: 'Runite', level: 40, power: 45, value: 4000, color: '#3fb6c8' },
+};
+
+const PIECES: Record<EquipSlot, { label: string; icon: IconId; att: number; str: number; def: number; value: number; skill: SkillId }> = {
+  weapon: { label: 'Sword', icon: 'sword', att: 1, str: 0.9, def: 0, value: 1, skill: 'attack' },
+  shield: { label: 'Kiteshield', icon: 'shield', att: 0, str: 0, def: 0.8, value: 1.1, skill: 'defence' },
+  helm: { label: 'Full Helm', icon: 'helm', att: 0, str: 0, def: 0.5, value: 0.8, skill: 'defence' },
+  body: { label: 'Platebody', icon: 'body', att: 0, str: 0, def: 1.1, value: 1.6, skill: 'defence' },
+  legs: { label: 'Platelegs', icon: 'legs', att: 0, str: 0, def: 0.8, value: 1.2, skill: 'defence' },
+};
+
+function gearItems(): ItemDef[] {
+  const out: ItemDef[] = [];
+  for (const tier of TIERS) {
+    const t = TIER_INFO[tier];
+    for (const slot of Object.keys(PIECES) as EquipSlot[]) {
+      const p = PIECES[slot];
+      out.push({
+        id: `${tier}_${slot}`,
+        name: `${t.name} ${p.label}`,
+        kind: 'gear',
+        stackable: false,
+        value: Math.round(t.value * p.value),
+        slot,
+        tier,
+        bonuses: { att: Math.round(t.power * p.att), str: Math.round(t.power * p.str), def: Math.round(t.power * p.def) },
+        req: { skill: p.skill, level: t.level },
+        color: t.color,
+        icon: p.icon,
+      });
+    }
+  }
+  return out;
+}
+
+const BASE_ITEMS: ItemDef[] = [
+  // Drops & resources
+  { id: 'feathers', name: 'Feathers', kind: 'resource', stackable: true, value: 2, color: '#f2efe6', icon: 'feather' },
+  { id: 'bones', name: 'Bones', kind: 'resource', stackable: true, value: 5, color: '#e6dcc4', icon: 'bone' },
+  { id: 'cowhide', name: 'Cowhide', kind: 'resource', stackable: false, value: 25, color: '#a07a52', icon: 'hide' },
+  { id: 'mystic_gem', name: 'Mystic Gem', kind: 'gem', stackable: true, value: 350, color: '#8e4fd1', icon: 'gem' },
+  { id: 'ruby', name: 'Ruby', kind: 'gem', stackable: true, value: 900, color: '#d1304a', icon: 'gem' },
+  { id: 'wyrm_scale', name: 'Wyrm Scale Trophy', kind: 'trophy', stackable: false, value: 5000, color: '#e0662a', icon: 'trophy', desc: 'Proof you slew Emberfang.' },
+  { id: 'goblin_crown', name: "Grimgor's Crown", kind: 'trophy', stackable: false, value: 7500, color: '#d4a843', icon: 'crown', desc: 'Party Quest trophy.' },
+  { id: 'burnt_food', name: 'Burnt Food', kind: 'junk', stackable: false, value: 0, color: '#3a2a20', icon: 'burnt' },
+  // Raw food
+  { id: 'raw_chicken', name: 'Raw Chicken', kind: 'raw', stackable: false, value: 4, color: '#f0b8a8', icon: 'meat' },
+  { id: 'raw_rat_meat', name: 'Raw Rat Meat', kind: 'raw', stackable: false, value: 2, color: '#d89a8c', icon: 'meat' },
+  { id: 'raw_beef', name: 'Raw Beef', kind: 'raw', stackable: false, value: 5, color: '#d0525a', icon: 'meat' },
+  { id: 'raw_shrimp', name: 'Raw Shrimp', kind: 'raw', stackable: false, value: 5, color: '#f2a090', icon: 'fish' },
+  { id: 'raw_trout', name: 'Raw Trout', kind: 'raw', stackable: false, value: 15, color: '#9cb0a0', icon: 'fish' },
+  { id: 'raw_lobster', name: 'Raw Lobster', kind: 'raw', stackable: false, value: 60, color: '#c04a3a', icon: 'fish' },
+  { id: 'raw_swordfish', name: 'Raw Swordfish', kind: 'raw', stackable: false, value: 120, color: '#7a8cc8', icon: 'fish' },
+  // Cooked food
+  { id: 'cooked_chicken', name: 'Cooked Chicken', kind: 'food', stackable: false, value: 6, heal: 3, color: '#c88a4a', icon: 'meat' },
+  { id: 'cooked_rat_meat', name: 'Cooked Rat Meat', kind: 'food', stackable: false, value: 4, heal: 2, color: '#a8704a', icon: 'meat' },
+  { id: 'cooked_beef', name: 'Cooked Beef', kind: 'food', stackable: false, value: 8, heal: 4, color: '#8a4a32', icon: 'meat' },
+  { id: 'shrimp', name: 'Shrimp', kind: 'food', stackable: false, value: 10, heal: 3, color: '#e88a6a', icon: 'fish' },
+  { id: 'trout', name: 'Trout', kind: 'food', stackable: false, value: 30, heal: 7, color: '#c8986a', icon: 'fish' },
+  { id: 'lobster', name: 'Lobster', kind: 'food', stackable: false, value: 120, heal: 12, color: '#e0503a', icon: 'fish' },
+  { id: 'swordfish', name: 'Swordfish', kind: 'food', stackable: false, value: 220, heal: 14, color: '#5a78c8', icon: 'fish' },
+  { id: 'bread', name: 'Bread', kind: 'food', stackable: false, value: 12, heal: 5, color: '#d8a85a', icon: 'bread' },
+  // Logs
+  { id: 'logs', name: 'Logs', kind: 'log', stackable: false, value: 4, color: '#8a6238', icon: 'log' },
+  { id: 'oak_logs', name: 'Oak Logs', kind: 'log', stackable: false, value: 20, color: '#a87a48', icon: 'log' },
+  { id: 'willow_logs', name: 'Willow Logs', kind: 'log', stackable: false, value: 45, color: '#9a9a52', icon: 'log' },
+  { id: 'maple_logs', name: 'Maple Logs', kind: 'log', stackable: false, value: 90, color: '#c0703a', icon: 'log' },
+];
+
+export const ITEM_LIST: ItemDef[] = [...BASE_ITEMS, ...gearItems()];
+export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((i) => [i.id, i]));
+
+export function getItem(id: string): ItemDef {
+  const it = Object.hasOwn(ITEMS, id) ? ITEMS[id] : undefined;
+  if (!it) throw new Error(`Unknown item: ${id}`);
+  return it;
+}
+
+export function isItem(id: string): boolean {
+  return Object.hasOwn(ITEMS, id);
+}
+
+export const SELL_RATIO = 0.5;
+export function sellPrice(id: string): number {
+  return Math.floor(getItem(id).value * SELL_RATIO);
+}
