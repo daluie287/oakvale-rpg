@@ -9,7 +9,7 @@ import { PLAYER_KEY } from '../world/constants.ts';
 import type { FxEvent } from '../world/fx.ts';
 import { findResource } from '../world/navigation.ts';
 import {
-  installAudioUnlock, playBowTwang, playLevelUp, playLootChime, playSkillingClink, playSpell, playSwordHit, setSoundEnabled,
+  installAudioUnlock, playBowTwang, playLevelUp, playLootChime, playSkillingClink, playSpell, playSwordHit, playTeleport, setSoundEnabled,
 } from './sound.ts';
 
 /** Play the sounds for a batch of new fx events (exported for tests). */
@@ -26,6 +26,7 @@ export function soundsForFx(batch: FxEvent[]) {
     batch.some((e) => e.kind === 'node' && findResource(e.anchor)?.kind !== 'fish') ||
     batch.some((e) => e.kind === 'xp' && e.text?.endsWith(` ${SKILL_SHORT.smithing}`));
   if (clink) playSkillingClink();
+  if (batch.some((e) => e.kind === 'teleport')) playTeleport();
 }
 
 export function useGameSounds(game: GameApi, enabled: boolean) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  getZoneGates, getZoneNpcs, npcTalkPoint, GATE_PILLAR_OFFSET, GATE_PILLAR_RADIUS, getGateSpawnPoint, findTriggeredGate, ZONE_NPCS, GATE_TRIGGER_RADIUS,
+  getZoneGates, gatePillars, getZoneNpcs, npcTalkPoint, GATE_PILLAR_OFFSET, GATE_PILLAR_RADIUS, getGateSpawnPoint, findTriggeredGate, ZONE_NPCS, GATE_TRIGGER_RADIUS,
   ALLY_SLOTS, BARRICADE_HALF, BOSS_SLOT, CRYPT_PILLARS, CRYPT_WALLS, EDGE_MARGIN, FARM_FENCE, MONSTER_SLOTS, NAV_BOUNDS, NAV_MAPS,
   PILLAR_RADIUS, PLAYER_HOME, WOODS_BARRICADES, ZONE_RESOURCES, clampToWalkable, segmentClear, wallFootprint, findPath, findResource, inWater, isResourceKey, isWalkable, navFor, onBridge, pathLength, riverSide,
   type NavMap, type SceneZone, type Vec2,
@@ -396,7 +396,8 @@ describe('connected world', () => {
     for (const zone of ZONES) {
       const nav = navFor(zone);
       for (const gate of getZoneGates(zone)) {
-        for (const s of [-1, 1]) expect(isWalkable(nav, { x: gate.pos.x, z: gate.pos.z + s * GATE_PILLAR_OFFSET })).toBe(false);
+        for (const p of gatePillars(gate)) expect(isWalkable(nav, p)).toBe(false);
+        expect(gatePillars(gate).map((p) => Math.hypot(p.x - gate.pos.x, p.z - gate.pos.z))).toEqual([GATE_PILLAR_OFFSET, GATE_PILLAR_OFFSET]);
         expect(GATE_PILLAR_OFFSET - GATE_PILLAR_RADIUS).toBeGreaterThan(0.5);
         expect(isWalkable(nav, gate.pos)).toBe(true);
         expect(isWalkable(nav, gate.spawnPoint)).toBe(true);

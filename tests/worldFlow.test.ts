@@ -96,14 +96,30 @@ describe('tap a world resource', () => {
     expect(game.fx.some((f) => f.kind === 'node' && f.anchor === 'res:farm:copper_rock')).toBe(true);
   });
 
-  it('starts anyway if a mounted scene never reports arrival (safety cap)', () => {
+  it('cancels a stalled resource walk without gathering', () => {
     mount(hero('bronze_pickaxe'));
     act(() => game.setSceneActive(true));
     act(() => game.tapResource('res:farm:copper_rock'));
     advance(APPROACH_TIMEOUT_MS - 500);
     expect(countItem(game.player.inventory, 'copper_ore')).toBe(0);
-    advance(APPROACH_TIMEOUT_MS + TICK_MS + 200);
-    expect(countItem(game.player.inventory, 'copper_ore')).toBeGreaterThan(0);
+    advance(60_000);
+    expect(game.activity.type).toBe('idle');
+    expect(countItem(game.player.inventory, 'copper_ore')).toBe(0);
+  });
+
+  it('waits through a long border crossing and gathers in the background after arrival', () => {
+    mount(hero('bronze_pickaxe', 50));
+    const key = 'res:woods:iron_rock';
+    act(() => game.setSceneActive(true));
+    act(() => game.tapResource(key));
+    advance(21_000);
+    act(() => game.regionChange('woods'));
+    advance(4000);
+    expect(countItem(game.player.inventory, 'iron_ore')).toBe(0);
+    act(() => game.arrive(key));
+    act(() => game.setSceneActive(false));
+    advance(TICK_MS);
+    expect(countItem(game.player.inventory, 'iron_ore')).toBe(1);
   });
 
   it('works for trees and fishing spots too', () => {
@@ -319,10 +335,10 @@ describe('connected world and magic', () => {
     act(() => {
       game.acceptQuest('echoes_crypt');
       game.target(game.spawns[0].key);
-      game.travelThroughGate('gate_woods_east');
+      game.travelThroughGate('gate_woods_north');
     });
     expect(game.targetKey).toBeNull();
-    expect(game.spawnGateId).toBe('gate_crypt_west');
+    expect(game.spawnGateId).toBe('gate_crypt_south');
     expect(game.player.quests.echoes_crypt?.counts).toEqual([1, 0]);
     act(() => game.setZone('peak'));
     expect(game.spawnGateId).toBeNull();
@@ -389,6 +405,44 @@ describe('connected world and magic', () => {
     act(() => game.castCombatSpell('arcane_bolt', { autoTarget: true }));
     expectUntouched(/cooling down/);
     expect(game.player.mana).toBe(46);
+  });
+
+  it('preserves damage on a live monster when leaving and returning', () => {
+    mount(mage());
+    act(() => game.setZone('crypt'));
+    const full = game.spawns[0];
+    vi.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.5);
+    act(() => {
+      game.target(full.key);
+      game.castCombatSpell('frost_blast');
+    });
+    expect(game.spawns[0].hp).toBe(full.hp - 10);
+    expect(game.spawns[0].dead).toBe(false);
+    act(() => game.fastTravel('farm'));
+    advance(10_000);
+    act(() => game.setZone('crypt'));
+    expect(game.spawns[0].hp).toBe(full.hp - 10);
+  });
+
+  it('keeps absolute respawn deadlines across borders and teleports', () => {
+    mount(mage());
+    act(() => game.setZone('crypt'));
+    const full = game.spawns[0];
+    vi.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.99);
+    act(() => {
+      game.target(full.key);
+      game.castCombatSpell('arcane_nova');
+    });
+    const killed = game.spawns[0];
+    expect(killed.dead).toBe(true);
+    act(() => game.regionChange('woods'));
+    advance(3000);
+    act(() => game.fastTravel('crypt'));
+    expect(game.spawns[0]).toEqual(killed);
+    act(() => game.fastTravel('woods'));
+    advance(1000);
+    act(() => game.regionChange('crypt'));
+    expect(game.spawns[0]).toEqual(full);
   });
 
   it('counts spell and melee kills once each across auto-fight respawns', () => {

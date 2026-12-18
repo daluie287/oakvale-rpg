@@ -1,4 +1,7 @@
 import { ZONE_MAP, type ZoneId } from '../engine/monsters.ts';
+import {
+  CORRIDORS, LODESTONES, OVERWORLD_ZONES, WORLD_BOUNDS, corridorAt, corridorBetween, inRect, isOverworldZone, localToWorld, regionAt, regionRoute, worldToLocal,
+} from './overworld.ts';
 import type { NPCS } from '../engine/questData.ts';
 /**
  * Pure world navigation for tap-to-walk: walkable bounds, river / lava obstacle bands,
@@ -175,9 +178,10 @@ const SCENERY: Record<SceneZone, Circle[]> = {
 };
 
 export const GATE_TRIGGER_RADIUS = 1.2;
+export type GateSide = 'east' | 'west' | 'north' | 'south';
 export interface ZoneGate {
   id: string;
-  side: 'east' | 'west';
+  side: GateSide;
   targetZone: ZoneId;
   spawnGateId: string;
   label: string;
@@ -185,22 +189,38 @@ export interface ZoneGate {
   spawnPoint: Vec2;
 }
 
-function gate(zone: ZoneId, side: ZoneGate['side'], targetZone: ZoneId): ZoneGate {
-  const east = side === 'east';
+const OPPOSITE: Record<GateSide, GateSide> = { east: 'west', west: 'east', north: 'south', south: 'north' };
+/** Gate centre (local) per side: east / west sit 12.6 from the centre, north / south 11 (the play area is 28 × 24). */
+const GATE_POS: Record<GateSide, Vec2> = { east: { x: 12.6, z: 0 }, west: { x: -12.6, z: 0 }, north: { x: 0, z: -11 }, south: { x: 0, z: 11 } };
+/** Arrivals step this far inward from the gate (out of its trigger radius). */
+const GATE_SPAWN_INSET = 2.2;
+
+/** Unit vector pointing out of the zone through a gate on `side`. */
+export function gateOutward(side: GateSide): Vec2 {
+  return side === 'east' ? { x: 1, z: 0 } : side === 'west' ? { x: -1, z: 0 } : side === 'north' ? { x: 0, z: -1 } : { x: 0, z: 1 };
+}
+
+function gate(zone: ZoneId, side: GateSide, targetZone: ZoneId): ZoneGate {
+  const pos = GATE_POS[side];
+  const out = gateOutward(side);
   return {
     id: `gate_${zone}_${side}`, side, targetZone,
-    spawnGateId: `gate_${targetZone}_${east ? 'west' : 'east'}`,
+    spawnGateId: `gate_${targetZone}_${OPPOSITE[side]}`,
     label: ZONE_MAP[targetZone].name,
-    pos: { x: east ? 12.6 : -12.6, z: 0 },
-    spawnPoint: { x: east ? 10.4 : -10.4, z: 0 },
+    pos: { ...pos },
+    spawnPoint: { x: pos.x - out.x * GATE_SPAWN_INSET, z: pos.z - out.z * GATE_SPAWN_INSET },
   };
 }
 
+/**
+ * v5 overworld layout (see overworld.ts): Farm (SW) ↔ Woods (SE) ↔ Crypt (NE) ↔ Peak (NW).
+ * Each archway sits at the play-area end of the open border road it opens onto.
+ */
 const gates: Record<SceneZone, readonly ZoneGate[]> = {
   farm: [gate('farm', 'east', 'woods')],
-  woods: [gate('woods', 'west', 'farm'), gate('woods', 'east', 'crypt')],
-  crypt: [gate('crypt', 'west', 'woods'), gate('crypt', 'east', 'peak')],
-  peak: [gate('peak', 'west', 'crypt')],
+  woods: [gate('woods', 'west', 'farm'), gate('woods', 'north', 'crypt')],
+  crypt: [gate('crypt', 'south', 'woods'), gate('crypt', 'west', 'peak')],
+  peak: [gate('peak', 'east', 'crypt')],
   vault: [],
 };
 
@@ -249,8 +269,14 @@ export function getZoneNpcs(zoneId: SceneZone): readonly ZoneNpc[] {
 export const GATE_PILLAR_OFFSET = 1.45;
 export const GATE_PILLAR_RADIUS = 0.3;
 
+/** Pillar centres of a gate archway (along the border it spans). */
+export function gatePillars(g: ZoneGate): Vec2[] {
+  const alongZ = g.side === 'east' || g.side === 'west';
+  return [-1, 1].map((s) => (alongZ ? { x: g.pos.x, z: g.pos.z + s * GATE_PILLAR_OFFSET } : { x: g.pos.x + s * GATE_PILLAR_OFFSET, z: g.pos.z }));
+}
+
 function gateBlockers(zone: SceneZone): Circle[] {
-  return gates[zone].flatMap((g) => [-1, 1].map((s) => ({ x: g.pos.x, z: g.pos.z + s * GATE_PILLAR_OFFSET, r: GATE_PILLAR_RADIUS })));
+  return gates[zone].flatMap((g) => gatePillars(g).map((p) => ({ ...p, r: GATE_PILLAR_RADIUS })));
 }
 
 /** Where the hero stands to talk to an NPC: in front of it, on the side the hero approaches from. */
@@ -448,8 +474,11 @@ function avoidBlockers(nav: NavMap, a: Vec2, b: Vec2): Vec2[] {
  * Otherwise route through the bridge: near-bank end → far-bank end → target.
  */
 export function findPath(nav: NavMap, from: Vec2, to: Vec2): Vec2[] {
-  const start = clampToWalkable(nav, from);
-  const target = clampToWalkable(nav, to);
+  return routeWalkable(nav, clampToWalkable(nav, from), clampToWalkable(nav, to));
+}
+
+// World endpoints are already walkable, including the strip inside EDGE_MARGIN.
+function routeWalkable(nav: NavMap, start: Vec2, target: Vec2): Vec2[] {
   const w = nav.water;
   const br = nav.bridge;
   const sa = riverSide(nav, start);
@@ -575,3 +604,187 @@ export const MONSTER_SLOTS: [number, number][] = [[0, -2.2], [-2.6, -1.2], [2.6,
 export const BOSS_SLOT: [number, number] = [0, -4.4];
 export const ALLY_SLOTS: [number, number][] = [[-1.8, 2.7], [1.8, 2.7], [0, 3.8], [-3, 3.6]];
 export const PLAYER_HOME: Vec2 = { x: 0, z: 2.4 };
+
+// ------------------------------------------------------------------ v5 unified overworld
+
+export {
+  CHUNK_ORIGIN, CHUNK_SIZE, CORRIDORS, LODESTONES, OVERWORLD_ZONES, WORLD_BOUNDS, biomeWeightsAt, localToWorld, regionAt, worldToLocal,
+} from './overworld.ts';
+
+const toWorld = (zone: ZoneId, pts: Vec2[]) => pts.map((p) => localToWorld(zone, p));
+
+/** True if `p` (local) lies inside the zone's play rectangle (ignoring water / blockers). */
+function inNavBounds(nav: NavMap, p: Vec2) {
+  return inBounds(nav, p);
+}
+
+/** A local blocker of `zone` covers the world point `p`. */
+function blockedInRegion(zone: ZoneId, p: Vec2): boolean {
+  const l = worldToLocal(zone, p);
+  return navFor(zone).blockers.some((c) => Math.hypot(l.x - c.x, l.z - c.z) < c.r);
+}
+
+/**
+ * Overworld walkability: inside a biome's play area (rivers only on their bridges, never in a blocker)
+ * or on one of the open border roads. Everything else (the Farm / Peak ridge, border cliffs, the sea
+ * of backdrop hills around the continent) is solid.
+ */
+export function isWorldWalkable(p: Vec2): boolean {
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.z)) return false;
+  if (!inRect(WORLD_BOUNDS, p)) return false;
+  const zone = regionAt(p);
+  if (corridorAt(p)) return !blockedInRegion(zone, p);
+  return isWalkable(navFor(zone), worldToLocal(zone, p));
+}
+
+const clampTo = (r: Rect, p: Vec2, m: number): Vec2 => ({ x: clamp(p.x, r.x0 + m, r.x1 - m), z: clamp(p.z, r.z0 + m, r.z1 - m) });
+
+/** Nearest walkable overworld point to `p` (any biome play area or border road). */
+export function clampToWorldWalkable(p: Vec2): Vec2 {
+  const q: Vec2 = { x: Number.isFinite(p.x) ? p.x : 0, z: Number.isFinite(p.z) ? p.z : 0 };
+  if (isWorldWalkable(q)) return q;
+  const candidates: Vec2[] = [];
+  for (const zone of OVERWORLD_ZONES) candidates.push(localToWorld(zone, clampToWalkable(navFor(zone), worldToLocal(zone, q))));
+  for (const c of CORRIDORS) {
+    const r = clampTo(c.rect, q, EDGE_MARGIN);
+    if (isWorldWalkable(r)) candidates.push(r);
+  }
+  let best = candidates[0];
+  let bestD = Infinity;
+  for (const c of candidates) {
+    const d = Math.hypot(c.x - q.x, c.z - q.z);
+    if (d < bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/** Which biome's play area / road a walkable world point belongs to for routing. */
+function routeRegion(p: Vec2): ZoneId {
+  return regionAt(p);
+}
+
+/**
+ * Leg inside one biome from `a` to `b` (world points within its play area or on a road touching it).
+ * Road points beyond the play rectangle are projected straight in (roads are open, so that hop is clear).
+ */
+function regionLeg(zone: ZoneId, a: Vec2, b: Vec2): Vec2[] {
+  const road = corridorAt(a);
+  if (road && road === corridorAt(b)) return [b];
+  const nav = navFor(zone);
+  const la = worldToLocal(zone, a);
+  const lb = worldToLocal(zone, b);
+  const out: Vec2[] = [];
+  let ia = la;
+  if (!inNavBounds(nav, la)) {
+    ia = clampToWalkable(nav, la);
+    out.push(ia);
+  }
+  out.push(...routeWalkable(nav, ia, inNavBounds(nav, lb) ? lb : clampToWalkable(nav, lb)));
+  if (!inNavBounds(nav, lb)) out.push(lb);
+  return toWorld(zone, out);
+}
+
+/**
+ * Seamless cross-region tap-to-walk: waypoints from `from` to (the walkable point nearest) `to`,
+ * excluding `from`. Within a biome this is the classic bridge-aware `findPath`; across biomes the route
+ * follows the corridor chain (Farm → Peak walks round the ridge through Woods and Crypt), crossing
+ * every river on its bridge and threading each archway.
+ */
+export function findWorldPath(from: Vec2, to: Vec2): Vec2[] {
+  const start = clampToWorldWalkable(from);
+  const target = clampToWorldWalkable(to);
+  const route = regionRoute(routeRegion(start), routeRegion(target));
+  const out: Vec2[] = [];
+  let cur = start;
+  for (let i = 0; i < route.length - 1; i++) {
+    const c = corridorBetween(route[i], route[i + 1])!;
+    const [nearEnd, farEnd] = c.from === route[i] ? c.ends : [c.ends[1], c.ends[0]];
+    out.push(...regionLeg(route[i], cur, nearEnd));
+    out.push(farEnd);
+    cur = farEnd;
+  }
+  out.push(...regionLeg(route[route.length - 1], cur, target));
+  return out.filter((p, i) => i === out.length - 1 || Math.hypot(p.x - (i ? out[i - 1].x : start.x), p.z - (i ? out[i - 1].z : start.z)) > 1e-3);
+}
+
+/** Walking-surface height anywhere in the overworld (arched bridge decks). */
+export function worldSurfaceY(p: Vec2): number {
+  const zone = regionAt(p);
+  return surfaceY(navFor(zone), worldToLocal(zone, p));
+}
+
+/** True if the straight world segment a → b stays walkable (sampled every `step`). */
+export function worldSegmentWalkable(a: Vec2, b: Vec2, step = 0.08): boolean {
+  const len = Math.hypot(b.x - a.x, b.z - a.z);
+  const n = Math.max(1, Math.ceil(len / step));
+  for (let i = 0; i <= n; i++) {
+    if (!isWorldWalkable({ x: a.x + ((b.x - a.x) * i) / n, z: a.z + ((b.z - a.z) * i) / n })) return false;
+  }
+  return true;
+}
+
+// ---- world-space layout (every key is unique across the whole continent)
+
+export interface WorldNpc extends ZoneNpc {
+  zone: ZoneId;
+}
+export interface WorldPlaced<T> {
+  zone: ZoneId;
+  item: T;
+  pos: Vec2;
+}
+
+/** All NPCs with world positions (Kael stands in both the Crypt and on the Peak). */
+export function worldNpcs(): WorldNpc[] {
+  return OVERWORLD_ZONES.flatMap((zone) =>
+    ZONE_NPCS[zone].map((n) => ({
+      ...n, zone, pos: localToWorld(zone, n.pos), prop: n.prop ? { ...n.prop, ...localToWorld(zone, n.prop) } : undefined,
+    })),
+  );
+}
+
+/** All resources with world positions & stand points (keys stay `res:<zone>:<node>`). */
+export function worldResources(): (WorldResource & { zone: ZoneId })[] {
+  return OVERWORLD_ZONES.flatMap((zone) =>
+    ZONE_RESOURCES[zone].map((r) => {
+      const w = localToWorld(zone, r);
+      return { ...r, zone, x: w.x, z: w.z, stand: localToWorld(zone, r.stand) };
+    }),
+  );
+}
+
+/** World stand point of a resource key (any biome). */
+export function worldResourceStand(key: string): Vec2 | null {
+  const r = findResource(key);
+  if (!r) return null;
+  const zone = key.split(':')[1];
+  return isOverworldZone(zone) ? localToWorld(zone, r.stand) : r.stand;
+}
+
+/** All smithing stations with world positions. */
+export function worldStations(): WorldPlaced<SmithyStation>[] {
+  return OVERWORLD_ZONES.flatMap((zone) => SMITHY_STATIONS[zone].map((s) => ({ zone, item: s, pos: localToWorld(zone, s.pos) })));
+}
+
+/** All archway gates with world positions. */
+export function worldGates(): WorldPlaced<ZoneGate>[] {
+  return OVERWORLD_ZONES.flatMap((zone) => gates[zone].map((g) => ({ zone, item: g, pos: localToWorld(zone, g.pos) })));
+}
+
+/** Monster / boss slot of a biome in world coordinates. */
+export function worldSlot(zone: SceneZone, slot: [number, number]): Vec2 {
+  return isOverworldZone(zone) ? localToWorld(zone, { x: slot[0], z: slot[1] }) : { x: slot[0], z: slot[1] };
+}
+
+/** Converts a zone-local point to world space (identity for the instanced vault). */
+export function sceneToWorld(zone: SceneZone, p: Vec2): Vec2 {
+  return isOverworldZone(zone) ? localToWorld(zone, p) : { x: p.x, z: p.z };
+}
+
+/** Lodestone (fast travel) target for a biome. */
+export function lodestoneFor(zone: ZoneId): Vec2 {
+  return { ...LODESTONES[zone] };
+}

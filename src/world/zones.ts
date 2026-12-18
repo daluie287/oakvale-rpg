@@ -7,6 +7,8 @@ import { basic, box, cone, cyl, lmat, mat, mesh, sphere, torch } from './builder
 import {
   CRYPT_PILLARS, CRYPT_WALLS, FARM_FENCE, GATE_PILLAR_OFFSET, WOODS_BARRICADES, getZoneGates, getZoneStations, navFor, resourcesFor, type SceneZone, type ZoneGate,
 } from './navigation.ts';
+import { CHUNK_HALF, CHUNK_SIZE, CORRIDORS, WORLD_BOUNDS, chunkRect, isOverworldZone, worldToLocal, type Corridor } from './overworld.ts';
+import type { Rect } from './navigation.ts';
 import {
   animateNode, anvilStation, bridge, buildNode, campfire, caster, instanced, type InstanceSpec, cottage, deadTree, fenceLine, furnace, goblinHut, layeredTree, mossyPillar, pathStrip, pineTree, prng,
   riverBand, skyDome, type NodeVisual, type SkyColors, type StationVisual,
@@ -46,6 +48,27 @@ export interface ZoneEnv {
 const GROUND_SIZE = 72;
 const GROUND_SEGS = 144;
 
+/**
+ * Build mode. Standalone (vault / legacy single-zone scenes): a 72-unit terrain with its own sky dome.
+ * Overworld chunk (v5): terrain exactly one 32 × 32 chunk whose shared edges are flattened so
+ * neighbouring chunks meet without seams, rivers span the chunk, backdrop props stay inside it (clear of
+ * the border roads) and the sky is shared (SceneManager blends one dome for the whole continent).
+ */
+let overworldBuild: { zone: SceneZone; roads: Rect[]; internal: { e: boolean; w: boolean; n: boolean; s: boolean } } | null = null;
+
+/** Local rectangles of the border roads touching `zone`. */
+function localRoads(zone: SceneZone): Rect[] {
+  if (!isOverworldZone(zone)) return [];
+  const cr = chunkRect(zone);
+  return CORRIDORS.filter((c: Corridor) => c.from === zone || c.to === zone).map((c) => {
+    const a = worldToLocal(zone, { x: Math.max(c.rect.x0, cr.x0), z: Math.max(c.rect.z0, cr.z0) });
+    const b = worldToLocal(zone, { x: Math.min(c.rect.x1, cr.x1), z: Math.min(c.rect.z1, cr.z1) });
+    return { x0: a.x, z0: a.z, x1: b.x, z1: b.z };
+  });
+}
+
+const inLocal = (r: Rect, x: number, z: number, pad = 0) => x >= r.x0 - pad && x <= r.x1 + pad && z >= r.z0 - pad && z <= r.z1 + pad;
+
 function newEnv(): ZoneEnv {
   return {
     group: new THREE.Group(),
@@ -71,7 +94,8 @@ function newEnv(): ZoneEnv {
  * under the river band, and subtle per-vertex tint variation (sandy near the banks).
  */
 function addGround(env: ZoneEnv, zone: SceneZone, pal: GroundPalette, seed: number, hills = 1.4, bankTint = '#d8c8a0') {
-  const geo = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE, GROUND_SEGS, GROUND_SEGS);
+  const ow = overworldBuild;
+  const geo = ow ? new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE, 64, 64) : new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE, GROUND_SEGS, GROUND_SEGS);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const nav = navFor(zone);
@@ -87,6 +111,16 @@ function addGround(env: ZoneEnv, zone: SceneZone, pal: GroundPalette, seed: numb
     const oz = Math.max(0, Math.abs(z) - 12.5);
     const out = Math.hypot(ox, oz);
     let y = out > 0 ? Math.min(1, out / 8) * hills * (0.6 + 0.4 * Math.sin(x * 0.35 + seed) * Math.cos(z * 0.3)) + (rand() - 0.5) * 0.25 * Math.min(1, out / 3) : 0;
+    if (ow) {
+      // Shared chunk edges (and the border roads) are flat at y = 0 so neighbouring chunks meet seamlessly;
+      // the continent's outer rim keeps its hills.
+      const fade = (d: number, internal: boolean) => (internal ? Math.max(0, Math.min(1, d / 2.5)) : 1);
+      y *= Math.min(
+        fade(CHUNK_HALF - x, ow.internal.e), fade(x + CHUNK_HALF, ow.internal.w),
+        fade(CHUNK_HALF - z, ow.internal.s), fade(z + CHUNK_HALF, ow.internal.n),
+      );
+      if (ow.roads.some((r) => inLocal(r, x, z, 1))) y = 0;
+    }
     const w = nav.water;
     let bank = 0;
     if (w) {
@@ -116,7 +150,7 @@ function addGround(env: ZoneEnv, zone: SceneZone, pal: GroundPalette, seed: numb
 function addRiver(env: ZoneEnv, zone: SceneZone) {
   const nav = navFor(zone);
   if (!nav.water) return;
-  const r = riverBand(nav.water.kind, nav.water.z0, nav.water.z1, GROUND_SIZE);
+  const r = riverBand(nav.water.kind, nav.water.z0, nav.water.z1, overworldBuild ? CHUNK_SIZE : GROUND_SIZE);
   env.group.add(r.group);
   env.owned.push(...r.owned);
   env.ownedMats.push(...r.ownedMats);
@@ -164,6 +198,21 @@ function place(g: THREE.Group, o: THREE.Object3D, x: number, z: number, ry = 0) 
 /** Props scattered in a ring band outside the play area (backdrop). */
 function scatterOutside(env: ZoneEnv, seed: number, count: number, make: (r: () => number) => THREE.Object3D, inner = 15.5, outer = 26) {
   const r = prng(seed);
+  const ow = overworldBuild;
+  if (ow) {
+    // Overworld chunk: fill the border band between the play area and the chunk edge (natural cliffs /
+    // hedges between biomes), never on a border road.
+    const lim = CHUNK_HALF - 0.5;
+    for (let i = 0; i < Math.ceil(count * 0.55); i++) {
+      const x = (r() * 2 - 1) * lim;
+      const z = (r() * 2 - 1) * lim;
+      const ry = r() * Math.PI * 2;
+      if (Math.abs(x) < 14.9 && Math.abs(z) < 12.9) continue;
+      if (ow.roads.some((rd) => inLocal(rd, x, z, 1.2))) continue;
+      place(env.group, make(r), x, z, ry);
+    }
+    return;
+  }
   for (let i = 0; i < count; i++) {
     const a = r() * Math.PI * 2;
     // ellipse-ish band hugging the 28 x 24 rectangle
@@ -224,7 +273,7 @@ function farm(): ZoneEnv {
   // fences around the pasture edges (decor; never inside walk routes)
   g.add(fenceLine(-13.6, 11.6, 13.6, 11.6));
   g.add(fenceLine(-13.6, 11.6, -13.6, -4));
-  g.add(fenceLine(13.6, 11.6, 13.6, -4));
+  g.add(fenceLine(13.6, 11.6, 13.6, 3.6)); // gap: the east road to Goblin Woods
   g.add(fenceLine(...FARM_FENCE)); // solid: has a nav collision footprint
   // cottage (matches the nav blocker) + glowing window light
   const nav = navFor('farm');
@@ -250,7 +299,9 @@ function farm(): ZoneEnv {
   blades.add(mesh(sphere(0.18, 8, 6), mat('#3a2a1a')));
   mill.add(blades);
   env.spinners.push(blades);
-  place(g, mill, 16.5, -15, -0.6);
+  // (inside the chunk's north-west corner in the overworld, overlooking the ridge)
+  if (overworldBuild) place(g, mill, -14.4, -14.2, 0.5);
+  else place(g, mill, 16.5, -15, -0.6);
   // hay bales
   for (const [x, z] of [[-11, 7], [-11.6, 8.3], [11.4, 7.2]] as const) {
     place(g, mesh(cyl(0.5, 0.5, 0.85, 12), lmat('#d8b860', pathTexture('dirt', '#d8b860')), 0, 0.5, 0).rotateZ(Math.PI / 2), x, z, x);
@@ -530,6 +581,9 @@ const GATE_GLOW: Record<SceneZone, string> = { farm: '#ffe6a0', woods: '#9cf0b0'
 function gateArch(zone: SceneZone, gate: ZoneGate, env: ZoneEnv): GateVisual {
   const root = new THREE.Group();
   root.position.set(gate.pos.x, 0, gate.pos.z);
+  // Opening faces ±x for east / west gates; north / south archways turn a quarter so they span x.
+  const ns = gate.side === 'north' || gate.side === 'south';
+  if (ns) root.rotation.y = Math.PI / 2;
   root.userData.gateId = gate.id;
   const stone = lmat(GATE_STONE[zone], stoneTexture(zone !== 'peak'));
   const H = 2.9;
@@ -573,7 +627,8 @@ function gateArch(zone: SceneZone, gate: ZoneGate, env: ZoneEnv): GateVisual {
   shimmer.rotation.y = Math.PI / 2;
   root.add(shimmer);
   // wooden signpost on the inward side, arrow pointing through the gate
-  const out = gate.side === 'east' ? 1 : -1;
+  // local +x points out through east gates; with the quarter turn it points north (-z).
+  const out = gate.side === 'east' || gate.side === 'north' ? 1 : -1;
   const sign = new THREE.Group();
   sign.position.set(-out * 1.0, 0, GATE_PILLAR_OFFSET + 0.75);
   const wood = mat('#7a5530');
@@ -610,29 +665,46 @@ function addStations(zone: SceneZone, env: ZoneEnv) {
   }
 }
 
-export function buildZone(zone: SceneZone): ZoneEnv {
-  const env = (() => {
-    switch (zone) {
-      case 'farm':
-        return farm();
-      case 'woods':
-        return woods();
-      case 'crypt':
-        return crypt();
-      case 'peak':
-        return peak();
-      case 'vault':
-        return vault();
+export interface BuildZoneOptions {
+  /** v5: build as one 32 × 32 chunk of the unified overworld (no sky dome, seam-matched terrain). */
+  overworld?: boolean;
+}
+
+export function buildZone(zone: SceneZone, opts: BuildZoneOptions = {}): ZoneEnv {
+  const ow = !!opts.overworld && isOverworldZone(zone);
+  if (ow) {
+    const cr = chunkRect(zone);
+    const w = WORLD_BOUNDS;
+    overworldBuild = { zone, roads: localRoads(zone), internal: { e: cr.x1 < w.x1, w: cr.x0 > w.x0, n: cr.z0 > w.z0, s: cr.z1 < w.z1 } };
+  }
+  try {
+    const env = (() => {
+      switch (zone) {
+        case 'farm':
+          return farm();
+        case 'woods':
+          return woods();
+        case 'crypt':
+          return crypt();
+        case 'peak':
+          return peak();
+        case 'vault':
+          return vault();
+      }
+    })();
+    addGates(zone, env);
+    addStations(zone, env);
+    if (!ow) {
+      const sky = skyDome(env.sky);
+      env.group.add(sky.mesh);
+      env.owned.push(sky.geo);
+      env.ownedMats.push(sky.mat);
     }
-  })();
-  addGates(zone, env);
-  addStations(zone, env);
-  const sky = skyDome(env.sky);
-  env.group.add(sky.mesh);
-  env.owned.push(sky.geo);
-  env.ownedMats.push(sky.mat);
-  applyShadows(env.group);
-  return env;
+    applyShadows(env.group);
+    return env;
+  } finally {
+    overworldBuild = null;
+  }
 }
 
 /**
@@ -665,10 +737,12 @@ export function countShadowCasters(root: THREE.Object3D): number {
 }
 
 /** Per-frame zone animation (flicker, sway, scrolling water/lava, embers, mist, nodes). */
-export function animateZone(env: ZoneEnv, t: number, dt: number) {
+export function animateZone(env: ZoneEnv, t: number, dt: number, scrolled?: Set<THREE.Texture>) {
   for (const f of env.flickers) f.light.intensity = f.base * (0.78 + 0.14 * Math.sin(t * 13 + f.base) + 0.08 * Math.sin(t * 29));
   for (const s of env.spinners) s.rotation.z += dt * 0.6;
   for (const s of env.scrollers) {
+    if (scrolled?.has(s.tex)) continue;
+    scrolled?.add(s.tex);
     s.tex.offset.x = (s.tex.offset.x + dt * s.speed[0]) % 1;
     s.tex.offset.y = (s.tex.offset.y + dt * s.speed[1]) % 1;
   }
@@ -696,4 +770,108 @@ export function animateZone(env: ZoneEnv, t: number, dt: number) {
     // flames nested one level down (campfires / torches)
     for (const c of o.children) if (c.userData.flame) c.scale.y = 0.85 + 0.2 * Math.sin(t * 18 + c.id);
   }
+}
+
+// ------------------------------------------------------------------ v5 overworld seams
+
+export interface OverworldSeams {
+  /** World-space group: border roads, the Farm / Peak ridge, border boulders and the outer apron. */
+  group: THREE.Group;
+  owned: THREE.BufferGeometry[];
+  ownedMats: THREE.Material[];
+  /** Ember glow sprites along the peak side of the ridge (pulsed by animateSeams). */
+  glows: THREE.Object3D[];
+}
+
+const ROAD_LOOK: Record<Corridor['road'], { kind: 'dirt' | 'cobble'; tint: string }> = {
+  cobble: { kind: 'cobble', tint: '#9a9080' },
+  forest: { kind: 'dirt', tint: '#7a6a4a' },
+  volcanic: { kind: 'cobble', tint: '#5a4440' },
+};
+
+/**
+ * Everything that lives between the chunks of the unified overworld (world coordinates):
+ * cobblestone / dirt / volcanic road strips across the three open corridors (so crossings have no
+ * harsh seams), the dramatic impassable rocky ridge between Oakvale Farm and Ashen Peak (with a fiery
+ * glow on its northern face), boulder lines along the other closed border segments and a dark terrain
+ * apron under the continent's rim. Nothing here casts shadows (instanced) and none of it is walkable.
+ */
+export function buildOverworldSeams(): OverworldSeams {
+  const group = new THREE.Group();
+  const owned: THREE.BufferGeometry[] = [];
+  const ownedMats: THREE.Material[] = [];
+  const glows: THREE.Object3D[] = [];
+  // roads: each spans its corridor and runs a few units into both play areas
+  for (const c of CORRIDORS) {
+    const [a, b] = c.ends;
+    const dx = Math.sign(b.x - a.x);
+    const dz = Math.sign(b.z - a.z);
+    const look = ROAD_LOOK[c.road];
+    const s = pathStrip(a.x - dx * 3.5, a.z - dz * 3.5, b.x + dx * 3.5, b.z + dz * 3.5, 4.2, pathTexture(look.kind, look.tint));
+    s.mesh.position.y = 0.02;
+    s.mesh.userData.road = c.id;
+    group.add(s.mesh);
+    owned.push(s.geo);
+  }
+  const rand = prng(97);
+  // Farm / Peak ridge: jagged crags along z = 0, x ∈ [-32, 0] (green-grey on the farm side, basalt north).
+  const crags: InstanceSpec[] = [];
+  for (let x = -31.4; x < -0.4; x += 1.15) {
+    const h = 3.2 + rand() * 3.8;
+    const w = 1.1 + rand() * 0.8;
+    crags.push({ x: x + (rand() - 0.5) * 0.5, y: h / 2 - 0.2, z: (rand() - 0.5) * 1.6, s: [w, h, w], ry: rand() * Math.PI, color: rand() > 0.5 ? '#5a5652' : '#4a403e' });
+    if (rand() > 0.35) crags.push({ x: x + 0.5, y: 0.6, z: 1.6 + rand() * 0.8, s: [0.9, 1.6, 0.9], ry: rand() * 3, color: '#6a6a5a' });
+    if (rand() > 0.35) crags.push({ x: x + 0.3, y: 0.8, z: -1.6 - rand() * 0.8, s: [0.9, 2, 0.9], ry: rand() * 3, color: '#2e2628' });
+  }
+  const cragGeo = cone(1, 1, 6);
+  const rockMat = lmat('#ffffff', stoneTexture(false)); // cached (disposed with the builders cache)
+  group.add(instanced(cragGeo, rockMat, crags));
+  // fiery glow on the ridge's Ashen Peak face (seen from the farm)
+  for (let i = 0; i < 6; i++) {
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#ff6a20', transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+    glow.scale.set(6, 3, 1);
+    glow.position.set(-29 + i * 5.2, 2.2, -2.6);
+    glow.userData.base = 0.45 + rand() * 0.2;
+    ownedMats.push(glow.material);
+    group.add(glow);
+    glows.push(glow);
+  }
+  // boulder lines along the closed border segments (roads stay open)
+  const boulders: InstanceSpec[] = [];
+  const line = (x0: number, z0: number, x1: number, z1: number) => {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    const n = Math.max(1, Math.round(len / 1.4));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const s = 0.7 + rand() * 0.7;
+      boulders.push({ x: x0 + (x1 - x0) * t + (rand() - 0.5) * 0.6, y: s * 0.35, z: z0 + (z1 - z0) * t + (rand() - 0.5) * 0.6, s: [s, s * (0.7 + rand() * 0.5), s], ry: rand() * 6 });
+    }
+  };
+  line(0, 0.8, 0, 12.4); // farm | woods
+  line(0, 19.6, 0, 31.4);
+  line(0.8, 0, 12.4, 0); // woods | crypt
+  line(19.6, 0, 31.4, 0);
+  line(0, -31.4, 0, -19.6); // crypt | peak
+  line(0, -12.4, 0, -0.8);
+  const boulderGeo = new THREE.DodecahedronGeometry(0.75, 0);
+  owned.push(boulderGeo);
+  const boulderMat = lmat('#8a8478', stoneTexture(true));
+  group.add(instanced(boulderGeo, boulderMat, boulders));
+  // dark terrain apron below the continent's rim (fog swallows it)
+  const apronGeo = new THREE.PlaneGeometry(WORLD_BOUNDS.x1 * 8, WORLD_BOUNDS.x1 * 8, 1, 1).rotateX(-Math.PI / 2);
+  owned.push(apronGeo);
+  const apronMat = new THREE.MeshLambertMaterial({ color: '#2e3428' });
+  ownedMats.push(apronMat);
+  const apron = new THREE.Mesh(apronGeo, apronMat);
+  apron.position.y = -0.6;
+  apron.userData.ground = true;
+  group.add(apron);
+  return { group, owned, ownedMats, glows };
+}
+
+/** Ridge ember glow pulse. */
+export function animateSeams(seams: OverworldSeams, t: number) {
+  seams.glows.forEach((g, i) => {
+    ((g as THREE.Sprite).material as THREE.SpriteMaterial).opacity = (g.userData.base as number) * (0.8 + 0.2 * Math.sin(t * 1.7 + i * 1.3));
+  });
 }

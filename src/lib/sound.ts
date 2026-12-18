@@ -339,3 +339,13 @@ export function playLevelUp(): boolean {
     tone(a, { type: 'triangle', freq: 261.6, dur: 0.6, gain: 0.2, at: 0.36 });
   });
 }
+
+/** v5 Fast Travel / Home Teleport: a retro rising warble with a shimmering whoosh. */
+export function playTeleport(): boolean {
+  return play((a) => {
+    tone(a, { type: 'square', freq: 196, to: 1568, dur: 0.55, gain: 0.22 });
+    tone(a, { type: 'triangle', freq: 392, to: 2093, dur: 0.6, gain: 0.16, at: 0.05 });
+    noise(a, { dur: 0.6, gain: 0.22, filter: 'bandpass', freq: 600, to: 5200, q: 2 });
+    [1568, 2093, 2637].forEach((f, i) => tone(a, { type: 'sine', freq: f, dur: 0.16, gain: 0.1, at: 0.45 + i * 0.07 }));
+  });
+}

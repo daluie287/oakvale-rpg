@@ -228,14 +228,10 @@ function tierColor(t?: TierId) {
   return t ? TIER_INFO[t].color : undefined;
 }
 
-/** Characters cast soft shadows; unlit glows/transparent bits don't. */
+/** Each builder adds the main torso (spine for skeletons) before chest details. */
 function finalize(rig: Rig): Rig {
-  rig.root.traverse((o) => {
-    const mm = o as THREE.Mesh;
-    if (!mm.isMesh) return;
-    const mt = mm.material as THREE.Material;
-    mm.castShadow = !(mt as THREE.MeshBasicMaterial).isMeshBasicMaterial && !mt.transparent;
-  });
+  const torso = rig.chest?.children[0];
+  if (torso) torso.castShadow = true;
   return rig;
 }
 

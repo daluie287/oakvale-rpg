@@ -82,7 +82,7 @@ export default function Viewport2D(props: ViewportProps) {
         if (ev.arrowVfx) playArrow2D(ev.arrowVfx);
       } else if (ev.kind === 'lootBeam') {
         if (ev.lootBeam?.rare) playBeam2D(ev.lootBeam.anchor);
-      } else if (ev.kind !== 'death' && ev.kind !== 'revive') {
+      } else if (ev.kind !== 'death' && ev.kind !== 'revive' && ev.kind !== 'teleport') {
         if (ev.spellVfx) playSpell2D(ev.spellVfx);
         layer.spawn(ev);
       }
@@ -176,7 +176,8 @@ export default function Viewport2D(props: ViewportProps) {
   const gates = props.onGate ? getZoneGates(props.zone) : [];
   const npcs = props.onNpc ? getZoneNpcs(props.zone) : [];
   const stations = props.onStation ? getZoneStations(props.zone) : [];
-  const loot = props.groundLoot ?? [];
+  // The overworld keeps every region's piles; the 2D view only offers this region's.
+  const loot = (props.groundLoot ?? []).filter((l) => !l.zone || l.zone === props.zone);
   const monsters = props.entities.filter((e) => e.kind === 'monster');
   const allies = props.entities.filter((e) => e.kind === 'ally');
   const weapon = props.player.gear.bow ?? (props.player.gear.weapon ? TIER_INFO[props.player.gear.weapon].color : '#8a8a8a');
@@ -229,7 +230,7 @@ export default function Viewport2D(props: ViewportProps) {
       </div>
       {(gates.length > 0 || npcs.length > 0) && (
         <div className="flex justify-center gap-1.5 px-2 flex-wrap" {...SHEET_ANCHOR}>
-          {gates.filter((g) => g.side === 'west').map((g) => (
+          {gates.filter((g) => g.side === 'west' || g.side === 'south').map((g) => (
             <button key={g.id} className="gate-label min-h-[44px]" onClick={() => props.onGate?.(g.id)} aria-label={`Travel to ${g.label}`} data-testid="gate-2d">
               {gateLabel(g)}
             </button>
@@ -249,7 +250,7 @@ export default function Viewport2D(props: ViewportProps) {
               </span>
             </button>
           ))}
-          {gates.filter((g) => g.side === 'east').map((g) => (
+          {gates.filter((g) => g.side === 'east' || g.side === 'north').map((g) => (
             <button key={g.id} className="gate-label min-h-[44px]" onClick={() => props.onGate?.(g.id)} aria-label={`Travel to ${g.label}`} data-testid="gate-2d">
               {gateLabel(g)}
             </button>

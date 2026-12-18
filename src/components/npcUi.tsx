@@ -3,7 +3,8 @@ import type { ZoneGate } from '../world/navigation.ts';
 
 /** `→ Goblin Woods` / `← Oakvale Farm` */
 export function gateLabel(gate: Pick<ZoneGate, 'side' | 'label'>): string {
-  return gate.side === 'east' ? `\u2192 ${gate.label}` : `\u2190 ${gate.label}`;
+  const arrow = { east: '\u2192', west: '\u2190', north: '\u2191', south: '\u2193' }[gate.side];
+  return `${arrow} ${gate.label}`;
 }
 
 const MARKER: Record<Exclude<NpcMarker, null>, { glyph: string; label: string }> = {

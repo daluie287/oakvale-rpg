@@ -303,8 +303,21 @@ button:disabled {
 }
 @keyframes beam2d { 0% { opacity: 0; transform: scaleX(0.2); } 10% { opacity: 1; transform: scaleX(1); } 80% { opacity: 0.9; } 100% { opacity: 0; transform: scaleX(0.4); } }
 .rare-banner { animation: levelup-glow 1.2s ease-in-out infinite, toast-in 0.3s ease-out; border-color: #c58cff; }
+/* v5: floating "Entering <Region>" banner over the world viewport (no pointer events). */
+.region-banner {
+  position: absolute; top: 12px; left: calc(50% - 48px); transform: translateX(-50%); z-index: 5; pointer-events: none;
+  padding: 6px 16px; border: 1px solid #d4a843; border-radius: 6px; background: rgba(26, 23, 20, 0.82);
+  color: #f6e27a; font-family: Georgia, 'Times New Roman', serif; font-size: 15px; letter-spacing: 0.06em;
+  max-width: calc(100% - 116px); text-align: center; text-shadow: 0 1px 2px #000; animation: region-banner 2.8s ease-out forwards;
+}
+@keyframes region-banner {
+  0% { opacity: 0; transform: translate(-50%, -8px); }
+  12% { opacity: 1; transform: translate(-50%, 0); }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .npc-marker, .spell2d, .spell2d-burst, .spell2d-bolt, .arrow2d, .loot-label-rare, .loot-card-rare, .rare-banner { animation: none; }
+  .npc-marker, .spell2d, .spell2d-burst, .spell2d-bolt, .arrow2d, .loot-label-rare, .loot-card-rare, .rare-banner, .region-banner { animation: none; }
   .beam2d { animation: none; opacity: 0; }
   /* No sweep: a subtle static "cooling down" dim, unmounted by SpellBar when the cooldown ends. */
   .spell-cd { animation: none; transform: none; background: rgba(0, 0, 0, 0.28); }

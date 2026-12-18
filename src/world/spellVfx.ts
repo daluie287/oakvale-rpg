@@ -18,6 +18,10 @@ export const LOOT_BEAM_SECONDS = 4;
 export const ARROW_FLIGHT = 0.2;
 /** Height of a loot beam pillar (world units). */
 export const LOOT_BEAM_HEIGHT = 7;
+/** v5 Fast Travel / Home Teleport ring duration (s). */
+export const TELEPORT_SECONDS = 1.1;
+/** Height of the teleport light column (world units). */
+export const TELEPORT_HEIGHT = 3.2;
 
 type V3 = THREE.Vector3;
 
@@ -28,8 +32,8 @@ interface Part {
 }
 
 interface Effect {
-  /** Spell id, `arrow` or `lootBeam`. */
-  spellId: SpellId | 'arrow' | 'lootBeam';
+  /** Spell id, `arrow`, `lootBeam` or `teleport`. */
+  spellId: SpellId | 'arrow' | 'lootBeam' | 'teleport';
   t: number;
   duration: number;
   parts: Part[];
@@ -107,6 +111,9 @@ export class SpellVfxSystem {
       pileGold: new THREE.MeshStandardMaterial({ color: '#e0b03a', metalness: 0.7, roughness: 0.35 }),
       pileGlow: additive('#ffe39a', 0.28),
       pileRareGlow: additive('#c58cff', 0.4),
+      teleportCore: additive('#d8fbff', 0.8, THREE.DoubleSide),
+      teleportBlue: additive('#4aa8ff', 0.55, THREE.DoubleSide),
+      teleportCyan: additive('#5ff0f0', 0.7, THREE.DoubleSide),
     };
   }
 
@@ -227,6 +234,68 @@ export class SpellVfxSystem {
     parts.push(this.burst(at.clone().setY(at.y + 0.5), 0, 0.45, 'beamGold', 1.2));
     parts.push(...this.particles(at.clone().setY(at.y + 0.3), 0, 1.2, 'beamCore', 10, 0.8, 3.2, 0.05));
     this.add({ spellId: 'lootBeam', t: 0, duration: LOOT_BEAM_SECONDS, parts });
+  }
+
+  /**
+   * v5 Fast Travel / Home Teleport: a glowing blue / cyan vertical ring column at ground point `at` —
+   * stacked rings sweep up a light pillar while a ground ring flashes outward, then everything thins
+   * away by scale (shared geometries / materials, no shadows). Played at both ends of a teleport.
+   */
+  playTeleport(at: V3) {
+    const x = at.x;
+    const y = at.y;
+    const z = at.z;
+    const H = TELEPORT_HEIGHT;
+    const D = TELEPORT_SECONDS;
+    const strength = (t: number) => Math.max(0, Math.min(easeOut(t / 0.18), 1 - Math.max(0, t - (D - 0.4)) / 0.4));
+    const parts: Part[] = [
+      {
+        mesh: this.mesh('beam', 'teleportBlue'),
+        update: (t, m) => {
+          const s = strength(t);
+          if (s <= 0.001) return false;
+          m.position.set(x, y, z);
+          m.rotation.y = t * 3;
+          m.scale.set(0.7 * s, H * (0.6 + 0.4 * easeOut(t / 0.3)), 0.7 * s);
+        },
+      },
+      {
+        mesh: this.mesh('beam', 'teleportCore'),
+        update: (t, m) => {
+          const s = strength(t);
+          if (s <= 0.001) return false;
+          m.position.set(x, y, z);
+          m.scale.set(0.16 * s * (1 + 0.3 * Math.sin(t * 24)), H * 1.1, 0.16 * s * (1 + 0.3 * Math.sin(t * 24)));
+        },
+      },
+      this.groundRing(at, y, 0, 0.7, 'teleportCyan', 0.3, 1.8),
+    ];
+    for (let i = 0; i < 4; i++) {
+      parts.push({
+        mesh: this.mesh('thinRing', i % 2 ? 'teleportBlue' : 'teleportCyan'),
+        update: (t, m) => {
+          const s = strength(t);
+          if (s <= 0.001) return false;
+          const u = (t * 1.6 + i / 4) % 1;
+          m.position.set(x, y + 0.1 + u * H, z);
+          m.rotation.set(0, t * 5 + i, 0);
+          const r = (0.95 - u * 0.4) * s;
+          m.scale.set(r, 1.4, r);
+        },
+      });
+    }
+    parts.push(...this.particles(at.clone().setY(y + 0.2), 0, 0.9, 'teleportCyan', 8, 0.5, 3.6, 0.05));
+    this.add({ spellId: 'teleport', t: 0, duration: D, parts });
+  }
+
+  /** Alias of `playTeleport` (v5 API name). */
+  playTeleportEffect(at: V3) {
+    this.playTeleport(at);
+  }
+
+  /** Running teleport rings (tests). */
+  get teleportCount() {
+    return this.effects.filter((e) => e.spellId === 'teleport').length;
   }
 
   /** Running loot beams (tests). */

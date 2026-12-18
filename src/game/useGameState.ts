@@ -24,8 +24,9 @@ import { makeFx, type ArrowVfx, type FxEvent, type LootBeamVfx, type SpellVfx } 
 import { PLAYER_KEY } from '../world/constants.ts';
 import type { GearTints } from '../world/characters.ts';
 import {
-  BOSS_SLOT, getZoneGates, MONSTER_SLOTS, ZONE_NPCS, type NpcId, type Vec2, findResource, resourcesFor,
+  BOSS_SLOT, getGateSpawnPoint, getZoneGates, MONSTER_SLOTS, ZONE_NPCS, type NpcId, type Vec2, findResource, resourcesFor,
 } from '../world/navigation.ts';
+import { LODESTONES, LODESTONE_NAMES, localToWorld } from '../world/overworld.ts';
 
 export interface Toast {
   id: number;
@@ -60,7 +61,9 @@ export type Activity =
 export interface GroundLoot {
   /** Anchor / picking key: `loot:<n>`. */
   key: string;
+  /** Region the pile lies in. */
   zone: ZoneId;
+  /** v5: full overworld (world) coordinates — piles stay put while you walk across borders. */
   pos: Vec2;
   items: { id: string; qty: number }[];
   /** Contains a chase drop (gets a loot beam). */
@@ -80,6 +83,8 @@ export const RESPAWN_MS = 4000;
  * (cross-river walks take ~7–9 s), this only guards against a scene that silently stops reporting.
  */
 export const APPROACH_TIMEOUT_MS = 18000;
+/** Cross-region resource walks may take 25 seconds. Cancel stalled walks instead of gathering remotely. */
+const RESOURCE_APPROACH_TIMEOUT_MS = 60_000;
 /** Shared cooldown between combat spells. */
 export const SPELL_COOLDOWN_MS = 1400;
 /** First swing lands this long after arriving next to a monster. */
@@ -95,6 +100,12 @@ const MAX_MSGS = 40;
 
 let uid = 1;
 
+function reviveIfDue(s: Spawn, now: number): Spawn {
+  return s.dead && now >= s.respawnAt
+    ? { ...s, dead: false, hp: getMonster(s.monsterId).hp, respawnAt: 0 }
+    : s;
+}
+
 function spawnsFor(zone: ZoneId): Spawn[] {
   const z = ZONE_MAP[zone];
   return z.monsters.map((id, i) => ({ key: `${zone}-${i}-${id}`, monsterId: id, hp: getMonster(id).hp, dead: false, respawnAt: 0 }));
@@ -108,6 +119,27 @@ export function spawnPosition(zone: ZoneId, key: string): Vec2 {
     if (s.key === key) return { x: slot[0], z: slot[1] };
   }
   return { x: 0, z: 0 };
+}
+
+/** A spawn's overworld (world) position. */
+export function spawnWorldPosition(zone: ZoneId, key: string): Vec2 {
+  return localToWorld(zone, spawnPosition(zone, key));
+}
+
+/** Floating "Entering <Region>" banner. */
+export interface RegionBanner {
+  id: number;
+  zone: ZoneId;
+  text: string;
+}
+/** How long the region banner stays up. */
+export const REGION_BANNER_MS = 2800;
+
+/** A pending 3D fast travel / Home Teleport (consumed once by the viewport, keyed by id). */
+export interface TeleportRequest {
+  id: number;
+  zone: ZoneId;
+  to: Vec2;
 }
 
 export function gearTints(p: Player): GearTints {
@@ -140,6 +172,10 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   const [fx, setFx] = useState<FxEvent[]>([]);
   const [zone, setZoneState] = useState<ZoneId>('farm');
   const [spawnGateId, setSpawnGateId] = useState<string | null>(null);
+  const [regionBanner, setRegionBanner] = useState<RegionBanner | null>(null);
+  const [teleport, setTeleport] = useState<TeleportRequest | null>(null);
+  /** The hero's last known overworld position (kept across viewport remounts / the PQ vault). */
+  const worldPosRef = useRef<Vec2 | null>(null);
   const [activeNpcId, setActiveNpcId] = useState<NpcId | null>(null);
   const [spellVfx, setSpellVfx] = useState<SpellVfx | null>(null);
   const [arrowVfx, setArrowVfx] = useState<ArrowVfx | null>(null);
@@ -231,7 +267,8 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
    * Without one (2D / hidden / unmounted) there is no walk to wait for, so nothing is registered.
    */
   const approach = useCallback((key: string) => {
-    approachRef.current = sceneActiveRef.current ? { key, deadline: performance.now() + APPROACH_TIMEOUT_MS } : null;
+    const timeout = key.startsWith('res:') ? RESOURCE_APPROACH_TIMEOUT_MS : APPROACH_TIMEOUT_MS;
+    approachRef.current = sceneActiveRef.current ? { key, deadline: performance.now() + timeout } : null;
   }, []);
 
   /** The 3D viewport reports whether it is mounted & visible (see WorldViewport3D). */
@@ -261,7 +298,8 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   }, [setActivity]);
 
   const openNpc = useCallback((id: NpcId) => {
-    if (ZONE_NPCS[zoneRef.current].some(n => n.npcId === id)) setActiveNpcId(id);
+    // In the 3D overworld the scene only reports NPCs the hero actually walked up to (any region).
+    if (sceneActiveRef.current || ZONE_NPCS[zoneRef.current].some(n => n.npcId === id)) setActiveNpcId(id);
   }, []);
   const closeNpc = useCallback(() => setActiveNpcId(null), []);
 
@@ -282,6 +320,17 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     }
   }, [setPlayer, toast, celebrate]);
 
+  const regionSpawns = useRef(new Map<ZoneId, Spawn[]>());
+  const activateRegion = useCallback((z: ZoneId) => {
+    regionSpawns.current.set(zoneRef.current, spawnsRef.current);
+    zoneRef.current = z;
+    setZoneState(z);
+    const now = Date.now();
+    const restored = regionSpawns.current.get(z)?.map(s => reviveIfDue(s, now)) ?? spawnsFor(z);
+    spawnsRef.current = restored;
+    setSpawns(restored);
+  }, []);
+
   const enterZone = useCallback(
     (z: ZoneId, entrance: string | null) => {
       // Re-selecting the zone you're already in is a no-op (it must not wipe ground loot or the fight).
@@ -295,21 +344,80 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       updateGroundLoot(() => []);
       setSpawnGateId(entrance);
       setPlayer(p => recordQuestEvent(p, { kind: 'visit', zone: z, viaGate: entrance !== null }));
-      zoneRef.current = z;
-      setZoneState(z);
-      const s = spawnsFor(z);
-      spawnsRef.current = s;
-      setSpawns(s);
+      activateRegion(z);
       message(`You travel to ${ZONE_MAP[z].name}.`);
     },
-    [stopCombat, message, setActivity, closeNpc, setPlayer, updateGroundLoot],
+    [activateRegion, stopCombat, message, setActivity, closeNpc, setPlayer, updateGroundLoot],
   );
 
   const setZone = useCallback((z: ZoneId) => enterZone(z, null), [enterZone]);
+
+  useEffect(() => {
+    if (!regionBanner) return;
+    const t = setTimeout(() => setRegionBanner(null), REGION_BANNER_MS);
+    return () => clearTimeout(t);
+  }, [regionBanner]);
+
+  const announce = useCallback((z: ZoneId) => setRegionBanner({ id: uid++, zone: z, text: `Entering ${ZONE_MAP[z].name}` }), []);
+
+  /**
+   * v5 seamless overworld: the 3D scene reports the hero walked across a region border. The scene keeps
+   * running — no reload, no teleport, ground loot stays — we just switch the active region (its monsters),
+   * drop a fight against the old region's monsters, record the visit for quests and show the banner.
+   */
+  const regionChange = useCallback((z: ZoneId) => {
+    if (z === zoneRef.current) return;
+    stopCombat();
+    setSpellVfx(null);
+    setArrowVfx(null);
+    setSpawnGateId(null);
+    setPlayer(p => recordQuestEvent(p, { kind: 'visit', zone: z, viaGate: true }));
+    activateRegion(z);
+    message(`You enter ${ZONE_MAP[z].name}.`);
+    announce(z);
+  }, [stopCombat, setPlayer, activateRegion, message, announce]);
+
+  /**
+   * Fast Travel / Home Teleport to a region's lodestone: stops fighting / skilling, moves the hero there
+   * (3D: blue teleport ring + SFX), switches the active region and records the visit. Ground loot stays.
+   */
+  const relocate = useCallback((z: ZoneId, reason: 'teleport' | 'respawn') => {
+    stopCombat();
+    setActivity({ type: 'idle' });
+    closeNpc();
+    setSpellVfx(null);
+    setArrowVfx(null);
+    setSpawnGateId(null);
+    const changed = z !== zoneRef.current;
+    if (changed) setPlayer(p => recordQuestEvent(p, { kind: 'visit', zone: z, viaGate: false }));
+    if (changed) activateRegion(z);
+    const to = { ...LODESTONES[z] };
+    worldPosRef.current = to;
+    setTeleport({ id: uid++, zone: z, to });
+    if (reason === 'teleport') {
+      pushFx([makeFx('teleport', PLAYER_KEY)]);
+      message(`You teleport to the ${LODESTONE_NAMES[z]} in ${ZONE_MAP[z].name}.`, '#7ad8ff');
+    }
+    if (changed) announce(z);
+  }, [stopCombat, setActivity, closeNpc, setPlayer, activateRegion, pushFx, message, announce]);
+
+  const fastTravel = useCallback((z: ZoneId) => relocate(z, 'teleport'), [relocate]);
+
+  /** The 3D viewport remembers where the hero stood (restored when it remounts). */
+  const rememberWorldPos = useCallback((p: Vec2 | null) => {
+    worldPosRef.current = p ? { x: p.x, z: p.z } : null;
+  }, []);
+  const getWorldPos = useCallback(() => worldPosRef.current, []);
   const travelThroughGate = useCallback((id: string) => {
     const gate = getZoneGates(zoneRef.current).find(g => g.id === id);
-    if (gate) enterZone(gate.targetZone, gate.spawnGateId);
-  }, [enterZone]);
+    if (!gate) return;
+    const spawn = getGateSpawnPoint(gate.targetZone, gate.spawnGateId);
+    rememberWorldPos(spawn ? localToWorld(gate.targetZone, spawn) : null);
+    setActivity({ type: 'idle' });
+    closeNpc();
+    regionChange(gate.targetZone);
+    setSpawnGateId(gate.spawnGateId);
+  }, [rememberWorldPos, setActivity, closeNpc, regionChange]);
 
   /**
    * Attack a monster. With `walk` (3D world), the first swing waits until the scene reports
@@ -392,7 +500,7 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
               // Auto-loot off (or a full bag): leave a pile where the monster fell.
               const ground = ev.ground;
               const pile: GroundLoot = {
-                key: `loot:${uid++}`, zone: zoneRef.current, pos: spawnPosition(zoneRef.current, monsterKey),
+                key: `loot:${uid++}`, zone: zoneRef.current, pos: spawnWorldPosition(zoneRef.current, monsterKey),
                 items: ground, rare: ground.some((i) => getItem(i.id).rare), expiresAt: Date.now() + GROUND_LOOT_MS,
               };
               pileKey = pile.key;
@@ -453,9 +561,10 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     } else if (res.encounter.status === 'lost') {
       stopCombat();
       setTimeout(() => pushFx([makeFx('revive', PLAYER_KEY)]), 1500);
-      if (zone !== 'farm') setZone('farm');
+      // Respawn at home in Oakvale (beside the bank) — the overworld stays as it was.
+      relocate('farm', 'respawn');
     }
-  }, [handleCombatEvents, setPlayer, stopCombat, updateSpawns, pushFx, zone, setZone]);
+  }, [handleCombatEvents, setPlayer, stopCombat, updateSpawns, pushFx, relocate]);
 
   const doCombatTick = useCallback(() => {
     const enc = encRef.current;
@@ -595,7 +704,8 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   const tapResource = useCallback(
     (key: string) => {
       const r = findResource(key);
-      if (!r || !key.startsWith(`res:${zoneRef.current}:`)) return;
+      // 3D overworld: every resource on the continent is tappable (the hero walks there across borders).
+      if (!r || (!sceneActiveRef.current && !key.startsWith(`res:${zoneRef.current}:`))) return;
       const a = activityRef.current;
       if (a.type === 'gather' && a.spot === key) return; // already working it
       const node = GATHER_NODES[r.nodeId];
@@ -685,7 +795,8 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   /** Pick up a ground pile; whatever doesn't fit stays on the ground. */
   const pickupGroundLoot = useCallback((key: string) => {
     const pile = groundLootRef.current.find((g) => g.key === key);
-    if (!pile || pile.zone !== zoneRef.current) return false;
+    // 3D overworld piles are reached by walking (any region); 2D only offers the current region's.
+    if (!pile || (pile.zone !== zoneRef.current && !sceneActiveRef.current)) return false;
     if (Date.now() >= pile.expiresAt) {
       // Expired piles are gone even if the 100 ms sweep hasn't removed them yet.
       updateGroundLoot((g) => g.filter((x) => x.key !== key));
@@ -762,9 +873,10 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
         const revived: string[] = [];
         updateSpawns((list) =>
           list.map((s) => {
-            if (!s.dead || Date.now() < s.respawnAt) return s;
+            const next = reviveIfDue(s, Date.now());
+            if (next === s) return s;
             revived.push(s.key);
-            return { ...s, dead: false, hp: getMonster(s.monsterId).hp };
+            return next;
           }),
         );
         pushFx(revived.map((k) => makeFx('revive', k)));
@@ -792,6 +904,11 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
           setProgress(0);
           return;
         }
+        // A stalled resource walk must never turn into remote gathering.
+        if (sceneActiveRef.current && a.type === 'gather') {
+          setActivity({ type: 'idle' });
+          return;
+        }
         // 3D scene went away (unmounted / hidden) or never reported arrival: start anyway.
         approachRef.current = null;
         lastTickRef.current = a.type === 'combat' ? now - TICK_MS + FIRST_SWING_MS : now;
@@ -812,7 +929,7 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       }
     }, 100);
     return () => clearInterval(iv);
-  }, [updateSpawns, pushFx, updateGroundLoot]);
+  }, [updateSpawns, pushFx, updateGroundLoot, setActivity]);
 
   const styleSkill = STYLE_INFO[player.combatStyle].skill;
 
@@ -824,12 +941,14 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       tapResource, walkTo, arrive, setSceneActive,
       smelt, forge, takeSlayerTask, buySlayerItem, autoLoot: player.autoLoot, setAutoLoot, groundLoot, pickupGroundLoot,
       arrowVfx, lootBeamVfx,
+      regionChange, fastTravel, regionBanner, teleport, rememberWorldPos, getWorldPos,
     }),
     [player, setPlayer, toasts, toast, levelUp, messages, message, fx, pushFx, zone, setZone, spawns, targetKey, target, flee, eat,
       activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate,
       spawnGateId, travelThroughGate, activeNpcId, openNpc, closeNpc, acceptQuest, turnInQuest, castCombatSpell, spellVfx, spellCooldownUntil,
       tapResource, walkTo, arrive, setSceneActive,
-      smelt, forge, takeSlayerTask, buySlayerItem, setAutoLoot, groundLoot, pickupGroundLoot, arrowVfx, lootBeamVfx],
+      smelt, forge, takeSlayerTask, buySlayerItem, setAutoLoot, groundLoot, pickupGroundLoot, arrowVfx, lootBeamVfx,
+      regionChange, fastTravel, regionBanner, teleport, rememberWorldPos, getWorldPos],
   );
 }
 

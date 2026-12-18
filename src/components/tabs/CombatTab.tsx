@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import { npcQuestMarker, type NpcMarker } from '../../engine/quests.ts';
-import { getZoneNpcs, type NpcId, type StationKind } from '../../world/navigation.ts';
+import { ZONE_NPCS, type NpcId, type StationKind } from '../../world/navigation.ts';
 import NpcDialogueSheet from '../NpcDialogueSheet.tsx';
 import QuestsModal, { QuestTracker, SlayerTracker } from '../QuestsModal.tsx';
 import SpellBar, { ManaBar } from '../SpellBar.tsx';
 import { combatTriangleModifier, maxHit, playerAttackStyle, playerMelee, rangedMaxHit, STYLE_INFO, type CombatRelation } from '../../engine/combat.ts';
 import { getItem } from '../../engine/items.ts';
-import { getMonster, monsterWeakness, ZONES, type AttackStyle } from '../../engine/monsters.ts';
-import { maxHp, playerCombatLevel, type CombatStyle } from '../../engine/player.ts';
+import { getMonster, monsterWeakness, ZONE_MAP, type AttackStyle } from '../../engine/monsters.ts';
+import { maxHp, type CombatStyle } from '../../engine/player.ts';
 import { bestPickaxe, GATHER_NODES } from '../../engine/skilling.ts';
 import { SKILL_NAMES } from '../../engine/xp.ts';
 import { gatherAction, gearTints, SPELL_COOLDOWN_MS, type GameApi } from '../../game/useGameState.ts';
 import { ItemIcon, MonsterGlyph, UiIcon } from '../Icons.tsx';
 import { Bar, Panel, Toggle } from '../ui.tsx';
+import FastTravelSheet from '../FastTravelSheet.tsx';
+import { SHEET_ANCHOR } from '../ItemActionSheet.tsx';
 import Viewport from '../Viewport.tsx';
 import type { ViewEntity, ViewLoot } from '../viewportTypes.ts';
 
@@ -62,9 +64,10 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate, onStat
   const [showQuests, setShowQuests] = useState(false);
   const npcMarkers = useMemo(() => {
     const out: Partial<Record<NpcId, NpcMarker>> = {};
-    for (const n of getZoneNpcs(zone)) out[n.npcId] = npcQuestMarker(player, n.npcId);
+    // v5: the 3D overworld shows every region's NPCs, so mark them all (2D only renders this region's).
+    for (const n of Object.values(ZONE_NPCS).flat()) out[n.npcId] = npcQuestMarker(player, n.npcId);
     return out;
-  }, [zone, player.quests]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [player.quests]); // eslint-disable-line react-hooks/exhaustive-deps
   const goTo = (tab: 'gear' | 'bag') => {
     game.closeNpc();
     onNavigate?.(tab);
@@ -81,10 +84,10 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate, onStat
   );
   const groundLoot = useMemo<ViewLoot[]>(
     () =>
+      // v5: every region's piles (overworld coordinates); the 2D view filters to the current region.
       game.groundLoot
-        .filter((g) => g.zone === zone)
         .map((g) => ({
-          key: g.key, x: g.pos.x, z: g.pos.z, rare: g.rare,
+          key: g.key, x: g.pos.x, z: g.pos.z, rare: g.rare, zone: g.zone,
           label: g.items.map((i) => `${i.qty > 1 ? `${i.qty} \u00d7 ` : ''}${getItem(i.id).name}`).join(', '),
         })),
     [game.groundLoot, zone],
@@ -109,30 +112,32 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate, onStat
       else acc.push({ id: s!.id, slot: i, count: 1 });
       return acc;
     }, []);
-  const combat = playerCombatLevel(player);
+  const [travelOpen, setTravelOpen] = useState(false);
+  const region = ZONE_MAP[zone];
 
   return (
     <div className="flex flex-col gap-2">
-      {/* Zone picker */}
-      <div className="flex gap-1.5 overflow-x-auto scroll-thin -mx-1 px-1 pb-1">
-        {ZONES.map((z) => (
-          <button
-            key={z.id}
-            className={`btn shrink-0 text-xs px-2.5 ${zone === z.id ? 'btn-active' : ''}`}
-            aria-current={zone === z.id ? 'true' : undefined}
-            onClick={() => { if (zone !== z.id) game.setZone(z.id); }}
-          >
-            {z.name}
-            <span className={`ml-1 font-mono ${combat >= z.recommended ? 'text-heal' : 'text-crimson'}`}>{z.recommended}+</span>
-          </button>
-        ))}
+      <div {...SHEET_ANCHOR} className="flex items-center justify-between gap-1 panel pl-2">
+        <span className="text-sm text-gold">{region.name} · Lv {region.recommended}+</span>
+        <button className="btn flex items-center gap-1 text-xs shrink-0" aria-haspopup="dialog" aria-expanded={travelOpen}
+          onClick={() => setTravelOpen(!travelOpen)}>
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M17 5l-2 9-8 5 2-9Z" fill="#7ad8ff" /><path d="M9 10l6 4-8 5Z" fill="#2968b8" />
+          </svg>
+          Teleport / Map
+        </button>
       </div>
-
       <QuestTracker player={player} onOpen={() => setShowQuests(true)} />
       <SlayerTracker player={player} onOpen={() => setShowQuests(true)} />
 
       {/* World viewport */}
-      <div className="world-viewport panel overflow-hidden p-0 h-[46vh] min-h-[280px] max-h-[520px]">
+      <div className="world-viewport panel overflow-hidden p-0 h-[46vh] min-h-[280px] max-h-[520px] relative">
+        {game.regionBanner && (
+          <div key={game.regionBanner.id} className="region-banner" role="status" data-testid="region-banner">
+            {game.regionBanner.text}
+          </div>
+        )}
         <Viewport
           use3D={use3D}
           onWebGLFail={onWebGLFail}
@@ -153,6 +158,10 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate, onStat
           groundLoot={groundLoot}
           onLoot={game.pickupGroundLoot}
           onStation={onStation}
+          onRegionChange={game.regionChange}
+          teleport={game.teleport}
+          worldPos={game.getWorldPos}
+          onRememberPos={game.rememberWorldPos}
           fx={game.fx}
           walkToTarget
           progress={fighting || gathering ? game.progress : undefined}
@@ -295,6 +304,7 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate, onStat
         />
       )}
       {showQuests && <QuestsModal player={player} onClose={() => setShowQuests(false)} />}
+      {travelOpen && <FastTravelSheet game={game} onClose={() => setTravelOpen(false)} />}
     </div>
   );
 }

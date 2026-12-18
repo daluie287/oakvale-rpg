@@ -41,9 +41,9 @@ Controls (v2 free tap-to-walk):
   above the bottom tab bar: **Equip** (disabled with the level it needs), Eat, Deposit 1 / All, Drop, Withdraw 1 / 5 / All,
   Sell 1 / All. Close it with ✕, by tapping the item again, or by tapping elsewhere. Pickaxes have no equip slot — the best
   one you own is used automatically when mining. Tap a worn item on Gear & Shop to unequip it.
-- **Tap a stone archway gate** at the east / west edge (or its floating `→ Goblin Woods` label), or simply walk into it,
-  to travel to the next zone — you arrive at the matching entrance facing inward. The quick-jump zone buttons stay at
-  the top of the World tab.
+- **Walk through an archway** or tap its label to follow the road into the next region. In 2D, tap a gate button.
+- **Teleport / Map** opens Lodestone Fast Travel. Choose Home Teleport to reach Banker Maren at Oakvale Farm Bank,
+  even when you're already on the farm. The listed combat levels are recommendations.
 - **Tap an NPC** (Elder Rowan, Blacksmith Borin, Banker Maren, Archmage Lyra, Warden Kael) to walk over and open their
   dialogue sheet: accept / turn in quests, or jump to the shop (Borin) / bank (Maren). A gold **!** floats over NPCs with
   a new quest, a bright gold **?** when one is ready to turn in, a silver **?** while it is in progress.
@@ -56,6 +56,17 @@ Controls (v2 free tap-to-walk):
   trees, rocks and fishing spots as tappable cards.
 
 New adventurers start with **500 GP** — enough for a Bronze (120 gp) or Iron (350 gp) pickaxe from the General Store.
+
+## What's new in v5 (5.0.0)
+
+The four regions share one seamless 2×2 overworld. Follow the road east from Oakvale Farm to Goblin Woods,
+north to Barrows Crypt and west to Ashen Peak. A ridge separates the Peak from the Farm. Sky, sunlight and
+fog blend across borders, and the renderer culls distant chunks. The Party Quest vault remains a separate instance.
+
+A brief banner announces each crossing. The rotating minimap shows nearby terrain across borders and points
+toward connected roads with F (Farm), W (Woods), C (Crypt) and P (Peak). Fast travel stops your current
+activity and plays a blue ring in 3D and a retro chime with sound enabled. Ground loot keeps its original expiry
+when you walk or teleport. The 2D fallback shows only the current region's encounters, resources and piles.
 
 ## What's new in v4 (4.0.0)
 

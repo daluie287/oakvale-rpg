@@ -295,7 +295,7 @@ describe('World tab (2D fallback) integration', () => {
     click(document.querySelector('[data-testid="gate-2d"]'));
     expect(game.zone).toBe('woods');
     expect(game.spawnGateId).toBe('gate_woods_west');
-    expect([...document.querySelectorAll('[data-testid="gate-2d"]')].map((g) => g.textContent)).toEqual(['\u2190 Oakvale Farm', '\u2192 Barrows Crypt']);
+    expect([...document.querySelectorAll('[data-testid="gate-2d"]')].map((g) => g.textContent)).toEqual(['\u2190 Oakvale Farm', '\u2191 Barrows Crypt']);
     click(document.querySelector('[aria-label="Talk to Archmage Lyra"]'));
     click(btn('Accept Quest'));
     expect(document.querySelector('[data-testid="quest-tracker"]')?.textContent).toContain('Trial of the Elements');

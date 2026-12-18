@@ -1,6 +1,7 @@
 import type { NpcMarker } from '../engine/quests.ts';
 import type { GearTints } from '../world/characters.ts';
-import type { NpcId, StationKind } from '../world/navigation.ts';
+import type { NpcId, StationKind, Vec2 } from '../world/navigation.ts';
+import type { ZoneId } from '../engine/monsters.ts';
 import type { FxEvent } from '../world/fx.ts';
 import type { SceneActivity, SceneEntity, SceneLoot } from '../world/SceneManager.ts';
 import type { SceneZone } from '../world/zones.ts';
@@ -15,6 +16,8 @@ export interface ViewEntity extends SceneEntity {
 export interface ViewLoot extends SceneLoot {
   /** Short item summary for labels / cards ("Bones, 2 × Coal"). */
   label: string;
+  /** Region the pile lies in (x / z are overworld coordinates). */
+  zone?: ZoneId;
 }
 
 export interface ViewportProps {
@@ -50,4 +53,12 @@ export interface ViewportProps {
   onLoot?: (key: string) => void;
   /** Use Borin's furnace / anvil (3D: after walking over; 2D: immediately). */
   onStation?: (kind: StationKind) => void;
+  /** v5 (3D overworld): the hero walked across a region border. */
+  onRegionChange?: (zone: ZoneId) => void;
+  /** v5 (3D): fast travel / Home Teleport request — played once per id (teleport ring + move). */
+  teleport?: { id: number; zone: ZoneId; to: Vec2 } | null;
+  /** v5 (3D): where the hero stood last time (restored when the overworld viewport mounts). */
+  worldPos?: () => Vec2 | null;
+  /** v5 (3D): remember the hero's overworld position (on unmount). */
+  onRememberPos?: (pos: Vec2 | null) => void;
 }

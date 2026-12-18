@@ -12,7 +12,7 @@ import { addItem, countItem, emptyInventory } from '../src/engine/inventory.ts';
 import { newPlayer, type Player } from '../src/engine/player.ts';
 import { defaultSlayerState } from '../src/engine/slayer.ts';
 import { xpForLevel } from '../src/engine/xp.ts';
-import { MONSTER_SLOTS } from '../src/world/navigation.ts';
+import { MONSTER_SLOTS, localToWorld } from '../src/world/navigation.ts';
 import CombatTab from '../src/components/tabs/CombatTab.tsx';
 import { RARE_BANNER_MS, useRareBanner } from '../src/lib/useRareBanner.ts';
 
@@ -132,7 +132,8 @@ describe('auto-loot & ground loot', () => {
     const pile = game.groundLoot[0];
     expect(pile.key).toMatch(/^loot:/);
     expect(pile.zone).toBe('farm');
-    expect(pile.pos).toEqual({ x: MONSTER_SLOTS[0][0], z: MONSTER_SLOTS[0][1] });
+    // v5: piles carry full overworld coordinates (farm chunk origin + the monster's slot).
+    expect(pile.pos).toEqual(localToWorld('farm', { x: MONSTER_SLOTS[0][0], z: MONSTER_SLOTS[0][1] }));
     expect(pile.items.map((i) => i.id).sort()).toEqual(['bones', 'feathers', 'raw_chicken']);
     expect(game.player.gp).toBeGreaterThan(0); // coins still go to the pouch
     act(() => void game.pickupGroundLoot(pile.key));
@@ -243,7 +244,7 @@ describe('auto-loot & ground loot', () => {
     expect(game.messages.length).toBe(msgs); // no "You travel to …"
   });
 
-  it('regression: the current zone button is marked aria-current and tapping it does nothing', () => {
+  it('regression: the current lodestone is marked and same-region and cross-region travel preserve piles', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
     vi.spyOn(Math, 'random').mockImplementation(alternating());
     const host = document.createElement('div');
@@ -258,15 +259,20 @@ describe('auto-loot & ground loot', () => {
     act(() => game.target(game.spawns[0].key));
     advance(TICK_MS);
     expect(game.groundLoot).toHaveLength(1);
-    const zoneButtons = () => [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => /^(Oakvale Farm|Goblin Woods)/.test(b.textContent ?? ''));
-    const farm = zoneButtons().find((b) => b.textContent!.startsWith('Oakvale Farm'))!;
-    expect(farm.getAttribute('aria-current')).toBe('true');
-    expect(zoneButtons().find((b) => b.textContent!.startsWith('Goblin Woods'))!.hasAttribute('aria-current')).toBe(false);
-    act(() => farm.click());
+    const open = host.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    const destination = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="fast-travel"] button')]
+      .find(b => b.textContent?.includes(name))!;
+    act(() => open.click());
+    expect(destination('Oakvale Farm').getAttribute('aria-current')).toBe('location');
+    expect(destination('Goblin Woods').hasAttribute('aria-current')).toBe(false);
+    act(() => destination('Oakvale Farm').click());
+    expect(game.teleport?.zone).toBe('farm');
     expect(game.groundLoot).toHaveLength(1);
-    act(() => zoneButtons().find((b) => b.textContent!.startsWith('Goblin Woods'))!.click());
+    act(() => open.click());
+    act(() => destination('Goblin Woods').click());
     expect(game.zone).toBe('woods');
-    expect(game.groundLoot).toEqual([]);
+    expect(game.groundLoot).toHaveLength(1);
+    expect(game.teleport).toMatchObject({ zone: 'woods' });
     act(() => root!.unmount());
     root = null;
     host.remove();

@@ -36,7 +36,8 @@ vi.mock('three', async (importOriginal) => {
 import * as THREE from 'three';
 import { SceneManager } from '../src/world/SceneManager.ts';
 import { applyShadows, buildZone, countShadowCasters, type SceneZone } from '../src/world/zones.ts';
-import { MOBILE_MAX_WIDTH, PLAYER_KEY, renderPreset } from '../src/world/constants.ts';
+import { MOBILE_MAX_WIDTH, PLAYER_KEY, PLAYER_WALK_SPEED, renderPreset } from '../src/world/constants.ts';
+import { localToWorld } from '../src/world/overworld.ts';
 import { disposeTextures } from '../src/world/textures.ts';
 import { disposeCaches } from '../src/world/builders.ts';
 
@@ -231,19 +232,32 @@ describe('Flee / Stop halts the walking player', () => {
   });
 });
 
-it('reports free-walk gate arrival once and places the player inside the destination', () => {
+it('v5: walking through the Farm → Woods archway crosses the border seamlessly (no gate travel, no teleport)', () => {
   const onGate = vi.fn();
-  const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGate });
+  const onRegionChange = vi.fn();
+  const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGate, onRegionChange });
   try {
     const scene = sm as unknown as Internals;
     sm.setZone('farm');
-    scene.walkPlayer({ x: 12.6, z: 0 }, null);
-    for (let i = 0; i < 120; i++) scene.tick(0.05);
-    expect(onGate).toHaveBeenCalledWith('gate_farm_east');
-    sm.setZone('woods', 'gate_woods_west');
-    scene.tick(0.05);
-    expect(scene.actors.get(PLAYER_KEY)?.pos).toMatchObject({ x: -10.4, z: 0 });
-    expect(onGate).toHaveBeenCalledTimes(1);
+    const target = localToWorld('woods', { x: -10.4, z: 0 });
+    scene.walkPlayer(target, null);
+    let maxStep = 0;
+    let last = scene.actors.get(PLAYER_KEY)!.pos.clone();
+    for (let i = 0; i < 200; i++) {
+      scene.tick(0.05);
+      const now = scene.actors.get(PLAYER_KEY)!.pos;
+      maxStep = Math.max(maxStep, Math.hypot(now.x - last.x, now.z - last.z));
+      last = now.clone();
+    }
+    expect(onGate).not.toHaveBeenCalled();
+    expect(onRegionChange).toHaveBeenCalledTimes(1);
+    expect(onRegionChange).toHaveBeenCalledWith('woods');
+    expect(maxStep).toBeLessThanOrEqual(PLAYER_WALK_SPEED * 0.05 + 1e-6); // walked every step, never jumped
+    expect(scene.actors.get(PLAYER_KEY)?.pos).toMatchObject({ x: expect.closeTo(target.x, 3), z: expect.closeTo(target.z, 3) });
+    // The game echoes the region back: nothing moves.
+    sm.setZone('woods');
+    expect(scene.actors.get(PLAYER_KEY)?.pos).toMatchObject({ x: expect.closeTo(target.x, 3), z: expect.closeTo(target.z, 3) });
+    expect(sm.currentRegion).toBe('woods');
   } finally {
     sm.dispose();
   }
@@ -257,7 +271,7 @@ import { animateRig, buildAdventurer, showTool, type Rig } from '../src/world/ch
 import { buildNpcRig } from '../src/world/npcs.ts';
 import { SPELLS } from '../src/engine/magic.ts';
 import { TIER_INFO } from '../src/engine/items.ts';
-import { getZoneGates, getZoneNpcs } from '../src/world/navigation.ts';
+import { getZoneGates, getZoneNpcs, worldNpcs } from '../src/world/navigation.ts';
 
 type V3Internals = Internals & {
   hemi: THREE.HemisphereLight;
@@ -332,7 +346,9 @@ describe('3D spell VFX', () => {
     const base = int.hemi.intensity;
     int.tick(0.08);
     expect(int.hemi.intensity).toBeGreaterThan(base);
-    sm.setZone('peak');
+    sm.setZone('peak'); // v5: overworld regions share one scene — effects keep playing
+    expect(sm.spellEffects).toBe(2);
+    sm.setZone('vault'); // entering the instanced PQ vault clears them
     expect(sm.spellEffects).toBe(0);
     const vfx = int.vfx!;
     sm.dispose();
@@ -355,35 +371,46 @@ describe('3D zone gates', () => {
     }
   });
 
-  it('tap-to-travel walks the hero into the gate and reports it once', () => {
+  it('v5: tapping an archway walks the hero through it and down the road into the next region', () => {
     const onGate = vi.fn();
     const onGround = vi.fn();
-    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGate, onGround });
+    const onRegionChange = vi.fn();
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGate, onGround, onRegionChange });
     const int = sm as unknown as V3Internals;
     sm.setZone('woods');
-    sm.tapGate('gate_woods_east');
+    sm.tapGate('gate_woods_north');
     expect(onGround).toHaveBeenCalledTimes(1); // drops the current activity
-    expect(int.goal?.key).toBe('gate:gate_woods_east');
-    for (let i = 0; i < 160; i++) int.tick(0.05);
-    expect(onGate).toHaveBeenCalledTimes(1);
-    expect(onGate).toHaveBeenCalledWith('gate_woods_east');
+    expect(int.goal?.key).toBe('gate:gate_woods_north');
+    for (let i = 0; i < 300 && int.goal; i++) int.tick(0.05);
+    expect(onGate).not.toHaveBeenCalled();
+    expect(onRegionChange.mock.calls).toEqual([['crypt']]);
+    const p = int.actors.get(PLAYER_KEY)!.pos;
+    const arrival = localToWorld('crypt', getZoneGates('crypt').find((g) => g.id === 'gate_crypt_south')!.spawnPoint);
+    expect(Math.hypot(p.x - arrival.x, p.z - arrival.z)).toBeLessThan(0.1);
     sm.dispose();
   });
 
-  it('spawns at the matching entrance facing inward and never bounces straight back', () => {
+  it('spawns at the matching entrance facing inward; overworld archways never trigger gate travel', () => {
     const onGate = vi.fn();
-    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGate });
+    const onRegionChange = vi.fn();
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGate, onRegionChange });
     const int = sm as unknown as V3Internals;
-    sm.setZone('crypt', 'gate_crypt_east');
+    sm.setZone('crypt', 'gate_crypt_west');
     const p = (sm as unknown as { actors: Map<string, { facing: number; pos: THREE.Vector3 }> }).actors.get(PLAYER_KEY)!;
-    expect(p.pos).toMatchObject({ x: 10.4, z: 0 });
-    expect(p.facing).toBeCloseTo(-Math.PI / 2); // facing west, into the zone
+    const entrance = localToWorld('crypt', { x: -10.4, z: 0 });
+    expect(p.pos.x).toBeCloseTo(entrance.x);
+    expect(p.pos.z).toBeCloseTo(entrance.z);
+    expect(p.facing).toBeCloseTo(Math.PI / 2); // facing east, into the crypt
     for (let i = 0; i < Math.ceil((GATE_SPAWN_COOLDOWN + 1) / 0.05); i++) int.tick(0.05);
-    expect(onGate).not.toHaveBeenCalled();
-    // walking straight back out afterwards does travel
-    int.walkPlayer({ x: 12.6, z: 0 }, null);
+    // walking straight out through the archway onto the volcanic road crosses into Ashen Peak
+    int.walkPlayer(localToWorld('crypt', { x: -12.6, z: 0 }), null);
     for (let i = 0; i < 40; i++) int.tick(0.05);
-    expect(onGate).toHaveBeenCalledWith('gate_crypt_east');
+    expect(onGate).not.toHaveBeenCalled();
+    expect(onRegionChange).not.toHaveBeenCalled();
+    int.walkPlayer(localToWorld('peak', { x: 10.4, z: 0 }), null);
+    for (let i = 0; i < 80; i++) int.tick(0.05);
+    expect(onRegionChange.mock.calls).toEqual([['peak']]);
+    expect(onGate).not.toHaveBeenCalled();
     sm.dispose();
   });
 
@@ -394,10 +421,11 @@ describe('3D zone gates', () => {
     sm.setZone('farm');
     int.tick(0.05);
     const gate = getZoneGates('farm')[0];
+    const at = localToWorld('farm', gate.pos);
     // aim the ray straight at the lintel
     vi.spyOn(int.raycaster, 'setFromCamera').mockImplementation(function (this: THREE.Raycaster) {
       this.camera = int.camera;
-      this.ray.origin.set(gate.pos.x - 6, 3.05, gate.pos.z);
+      this.ray.origin.set(at.x - 6, 3.05, at.z);
       this.ray.direction.set(1, 0, 0);
       return undefined as never;
     });
@@ -414,11 +442,17 @@ describe('3D NPCs', () => {
     const sm = new SceneManager(document.createElement('div'), { walkToTarget: true });
     const int = sm as unknown as V3Internals;
     sm.setZone('farm');
-    expect(sm.npcKeys).toEqual(getZoneNpcs('farm').map((n) => `npc:${n.npcId}`));
+    // v5: the overworld shows every region's NPCs at their world positions (Kael stands twice).
+    const all = worldNpcs().map((n) => `npc:${n.npcId}`);
+    expect(sm.npcKeys).toEqual(all);
+    expect(all).toEqual([...getZoneNpcs('farm'), ...getZoneNpcs('woods'), ...getZoneNpcs('crypt'), ...getZoneNpcs('peak')].map((n) => `npc:${n.npcId}`));
     expect(countShadowCasters(int.npcGroup)).toBe(0);
     expect(meshes(int.npcGroup).length).toBeGreaterThan(100);
-    sm.setZone('woods');
-    expect(sm.npcKeys).toEqual(['npc:lyra']);
+    const rowan = int.npcGroup.children[0];
+    expect(rowan.position).toMatchObject(localToWorld('farm', getZoneNpcs('farm')[0].pos));
+    sm.setZone('woods'); // same scene: nothing rebuilt
+    expect(sm.npcKeys).toEqual(all);
+    expect(int.npcGroup.children[0]).toBe(rowan);
     sm.setZone('vault');
     expect(sm.npcKeys).toEqual([]);
     expect(int.npcGroup.children).toHaveLength(0);
@@ -651,9 +685,11 @@ describe('v4 3D arrows, loot beams & ground loot', () => {
     const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGround: () => undefined, onArrive });
     const int = sm as unknown as V4Internals;
     sm.setZone('farm');
+    const l1 = localToWorld('farm', { x: 1, z: -2 });
+    const l2 = localToWorld('farm', { x: -2, z: -1 });
     sm.setGroundLoot([
-      { key: 'loot:1', x: 1, z: -2, rare: false },
-      { key: 'loot:2', x: -2, z: -1, rare: true },
+      { key: 'loot:1', ...l1, rare: false },
+      { key: 'loot:2', ...l2, rare: true },
     ]);
     expect(sm.lootKeys).toEqual(['loot:1', 'loot:2']);
     expect(countShadowCasters(int.lootGroup)).toBe(0);
@@ -668,11 +704,14 @@ describe('v4 3D arrows, loot beams & ground loot', () => {
     expect(int.goal?.key).toBe('loot:1');
     for (let i = 0; i < 120 && !onArrive.mock.calls.length; i++) int.tick(0.05);
     expect(onArrive).toHaveBeenCalledWith('loot:1');
-    sm.setGroundLoot([{ key: 'loot:2', x: -2, z: -1, rare: true }]);
+    sm.setGroundLoot([{ key: 'loot:2', ...l2, rare: true }]);
     expect(sm.lootKeys).toEqual(['loot:2']);
     sm.playLootBeam('loot:2');
     expect(sm.lootBeams).toBe(1);
-    sm.setZone('woods'); // zone switch drops piles & beams
+    sm.setZone('woods'); // v5: crossing into another overworld region keeps piles & beams
+    expect(sm.lootKeys).toEqual(['loot:2']);
+    expect(sm.lootBeams).toBe(1);
+    sm.setZone('vault'); // the instanced PQ vault drops them
     expect(sm.lootKeys).toEqual([]);
     expect(sm.lootBeams).toBe(0);
     expect(int.lootGroup.children).toHaveLength(0);
@@ -778,9 +817,87 @@ describe('v4 3D furnace & anvil', () => {
     expect(int.goal?.key).toBe('station:furnace');
     for (let i = 0; i < 160 && !onStation.mock.calls.length; i++) int.tick(0.05);
     expect(onStation).toHaveBeenCalledWith('furnace');
-    const st = SMITHY_STATIONS.farm[0];
-    expect(Math.hypot(int.actors.get(PLAYER_KEY)!.pos.x - st.stand.x, int.actors.get(PLAYER_KEY)!.pos.z - st.stand.z)).toBeLessThan(0.3);
+    const st = localToWorld('farm', SMITHY_STATIONS.farm[0].stand);
+    expect(Math.hypot(int.actors.get(PLAYER_KEY)!.pos.x - st.x, int.actors.get(PLAYER_KEY)!.pos.z - st.z)).toBeLessThan(0.3);
     expect(sm.project('station:anvil', { x: 0, y: 0, visible: false }).visible).toBeTypeOf('boolean');
     sm.dispose();
   });
+});
+
+it('budgets visible scenery and actor shadows together at every border midpoint', () => {
+  const sm = new SceneManager(document.createElement('div'));
+  const scene = sm as unknown as { scene: THREE.Scene; actorGroup: THREE.Group };
+  try {
+    sm.setZone('farm');
+    sm.setEntities(Array.from({ length: 6 }, (_, i) => ({
+      key: String(i), kind: 'monster', monsterId: 'skeleton', name: 'Skeleton',
+    })));
+    for (const pos of [{ x: 0, z: 16 }, { x: 16, z: 0 }, { x: 0, z: -16 }]) {
+      sm.teleportTo(pos);
+      expect(sm.playerPosition).toEqual(pos);
+      expect(countShadowCasters(scene.actorGroup)).toBe(7);
+      let total = 0;
+      scene.scene.traverseVisible(o => { if (o instanceof THREE.Mesh && o.castShadow) total++; });
+      expect(sm.activeShadowCasters).toBe(total);
+      expect(total).toBeLessThanOrEqual(100);
+    }
+  } finally { sm.dispose(); }
+});
+
+it('restores the active side of the hysteresis band on mount and after the vault', () => {
+  const sm = new SceneManager(document.createElement('div'));
+  const pos = { x: 0.1, z: 16 };
+  try {
+    sm.setZone('farm', null, pos);
+    expect(sm.playerPosition).toEqual(pos);
+    sm.setZone('vault');
+    sm.setZone('farm');
+    (sm as unknown as Internals).tick(0.05);
+    expect(sm.playerPosition).toEqual(pos);
+    expect(sm.currentRegion).toBe('farm');
+  } finally { sm.dispose(); }
+});
+
+it('hides distant loot and skips culled NPC and pile animation until the chunk returns', () => {
+  const sm = new SceneManager(document.createElement('div'), { onGround: vi.fn() });
+  const scene = sm as unknown as Internals & {
+    lootGroup: THREE.Group; vfx: { animatePile(): void };
+    npcs: { root: THREE.Group; idlePhase: number }[];
+  };
+  try {
+    sm.setZone('farm');
+    sm.teleportTo({ x: -26, z: 16 });
+    const loot = { key: 'loot:1', zone: 'woods' as const, x: 16, z: 16, rare: true };
+    sm.setGroundLoot([loot]);
+    const pile = scene.lootGroup.children[0];
+    const npc = scene.npcs.find(n => !n.root.visible)!;
+    const phase = npc.idlePhase;
+    const animate = vi.spyOn(scene.vfx, 'animatePile');
+    scene.tick(0.05);
+    expect(npc.idlePhase).toBe(phase);
+    expect(pile.visible).toBe(false);
+    expect(animate).not.toHaveBeenCalled();
+    expect(sm.project(loot.key, { x: 0, y: 0, visible: true }).visible).toBe(false);
+    sm.tapLoot(loot.key);
+    expect(scene.goal).toBeNull();
+    sm.teleportTo({ x: 0, z: 16 });
+    scene.tick(0.05);
+    expect(pile.visible).toBe(true);
+    expect(animate).toHaveBeenCalledOnce();
+  } finally { sm.dispose(); }
+});
+
+it('scrolls the shared river once per frame with both banks visible', () => {
+  const sm = new SceneManager(document.createElement('div'));
+  const scene = sm as unknown as Internals & { chunks: Map<string, { env: ReturnType<typeof buildZone> }> };
+  try {
+    sm.setZone('farm');
+    sm.teleportTo({ x: 0, z: 16 });
+    const river = scene.chunks.get('farm')!.env.scrollers[0];
+    expect(scene.chunks.get('woods')!.env.scrollers[0].tex).toBe(river.tex);
+    const start = river.tex.offset.x;
+    scene.tick(0.05);
+    scene.tick(0.05);
+    expect(river.tex.offset.x).toBeCloseTo((start + river.speed[0] * 0.1) % 1, 7);
+  } finally { sm.dispose(); }
 });

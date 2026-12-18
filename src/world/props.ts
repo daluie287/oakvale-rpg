@@ -470,25 +470,28 @@ export interface SkyColors {
 export function skyDome(c: SkyColors, radius = 90): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material } {
   const geo = new THREE.SphereGeometry(radius, 32, 16);
   const pos = geo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-  const zen = new THREE.Color(c.zenith);
-  const hor = new THREE.Color(c.horizon);
-  const gnd = new THREE.Color(c.ground);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i) / radius;
-    if (y >= 0) tmp.copy(hor).lerp(zen, Math.pow(Math.min(1, y * 1.15), 0.7));
-    else tmp.copy(hor).lerp(gnd, Math.min(1, -y * 4));
-    colors[i * 3] = tmp.r;
-    colors[i * 3 + 1] = tmp.g;
-    colors[i * 3 + 2] = tmp.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3));
+  paintSkyDome(geo, new THREE.Color(c.zenith), new THREE.Color(c.horizon), new THREE.Color(c.ground));
   const m = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false });
   const sky = new THREE.Mesh(geo, m);
   sky.renderOrder = -1;
   sky.userData.sky = true;
   return { mesh: sky, geo, mat: m };
+}
+
+/** (Re)paints a sky dome's vertex gradient: ground → horizon → zenith (v5 biome blending repaints it). */
+export function paintSkyDome(geo: THREE.BufferGeometry, zen: THREE.Color, hor: THREE.Color, gnd: THREE.Color) {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const col = geo.attributes.color as THREE.BufferAttribute;
+  const radius = (geo as THREE.SphereGeometry).parameters?.radius ?? 90;
+  const tmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i) / radius;
+    if (y >= 0) tmp.copy(hor).lerp(zen, Math.pow(Math.min(1, y * 1.15), 0.7));
+    else tmp.copy(hor).lerp(gnd, Math.min(1, -y * 4));
+    col.setXYZ(i, tmp.r, tmp.g, tmp.b);
+  }
+  col.needsUpdate = true;
 }
 
 // ------------------------------------------------------------------ buildings & decor

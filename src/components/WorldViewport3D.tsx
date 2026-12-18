@@ -4,7 +4,13 @@ import { PLAYER_KEY, SceneManager } from '../world/SceneManager.ts';
 import type { ViewportProps } from './viewportTypes.ts';
 import { UiIcon } from './Icons.tsx';
 import { NPCS } from '../engine/questData.ts';
-import { getZoneGates, getZoneNpcs, getZoneStations } from '../world/navigation.ts';
+import { getZoneGates, getZoneNpcs, getZoneStations, worldGates, worldNpcs, worldStations } from '../world/navigation.ts';
+import { isOverworldZone } from '../world/overworld.ts';
+
+function uniqueBy<T>(list: T[], key: (t: T) => string): T[] {
+  const seen = new Set<string>();
+  return list.filter((t) => (seen.has(key(t)) ? false : (seen.add(key(t)), true)));
+}
 import { gateLabel, NpcMarkerBadge } from './npcUi.tsx';
 import Minimap, { MINIMAP_SIZE, type MinimapFrame } from './Minimap.tsx';
 
@@ -45,6 +51,7 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
           else onArrive?.(key);
         },
         onStation: free ? (kind) => propsRef.current.onStation?.(kind) : undefined,
+        onRegionChange: (zone) => propsRef.current.onRegionChange?.(zone),
         walkToTarget: propsRef.current.walkToTarget,
       });
     } catch (e) {
@@ -90,6 +97,7 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
     setReady(true);
     return () => {
       document.removeEventListener('visibilitychange', report);
+      if (sm.sceneMode === 'overworld') propsRef.current.onRememberPos?.(sm.playerPosition);
       propsRef.current.onSceneActive?.(false);
       off();
       canvas.removeEventListener('webglcontextlost', onLost);
@@ -100,11 +108,22 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
     };
   }, []);
 
+  // Fast travel / Home Teleport: runs before the zone sync below, so the hero is already standing in the
+  // target region when setZone sees it (no double move). A request seen at mount is not replayed.
+  const lastTeleport = useRef(props.teleport?.id ?? 0);
+  useEffect(() => {
+    const sm = sceneRef.current;
+    const tp = props.teleport;
+    if (!sm || !tp || tp.id <= lastTeleport.current) return;
+    lastTeleport.current = tp.id;
+    if (sm.sceneMode === 'overworld') sm.teleportTo(tp.to);
+  }, [props.teleport, ready]);
+
   // Sync declarative props into the scene.
   useEffect(() => {
     const sm = sceneRef.current;
     if (!sm) return;
-    sm.setZone(props.zone, props.spawnGateId);
+    sm.setZone(props.zone, props.spawnGateId, propsRef.current.worldPos?.() ?? null);
   }, [props.zone, props.spawnGateId, ready]);
 
   useEffect(() => {
@@ -158,6 +177,12 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
     return sm ? { ...sm.minimapState(), yaw: sm.cameraYaw } : null;
   };
 
+  // v5: the overworld shows every region's NPCs / stations / gates (projected; hidden when their chunk is).
+  const overworld = isOverworldZone(props.zone);
+  const npcTags = overworld ? uniqueBy(worldNpcs(), (n) => n.npcId) : getZoneNpcs(props.zone);
+  const stationTags = overworld ? worldStations().map((s) => s.item) : getZoneStations(props.zone);
+  const gateTags = overworld ? worldGates().map((g) => g.item) : getZoneGates(props.zone);
+
   const bars = [
     ...props.entities.filter((e) => !e.dead).map((e) => ({ key: e.key, name: e.name, hp: e.hp, maxHp: e.maxHp, level: e.level, ally: e.kind === 'ally' })),
     { key: PLAYER_KEY, name: props.player.name, hp: props.player.hp, maxHp: props.player.maxHp, level: undefined, ally: true },
@@ -188,7 +213,7 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
             </div>
           </div>
         ))}
-        {getZoneNpcs(props.zone).map((n) => (
+        {npcTags.map((n) => (
           <div
             key={`npc:${n.npcId}`}
             ref={(el) => {
@@ -207,7 +232,7 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
           </div>
         ))}
         {props.onStation &&
-          getZoneStations(props.zone).map((st) => (
+          stationTags.map((st) => (
             <button
               key={st.key}
               ref={(el) => {
@@ -240,7 +265,7 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
           </button>
         ))}
         {props.onGate &&
-          getZoneGates(props.zone).map((g) => (
+          gateTags.map((g) => (
             <button
               key={`gate:${g.id}`}
               ref={(el) => {

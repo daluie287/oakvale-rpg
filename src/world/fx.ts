@@ -33,7 +33,8 @@ export interface LootBeamVfx {
 /** Floating combat text (hitsplats, XP drops, heals) as a lightweight DOM overlay. */
 /** `loot` = small floating item text; `node` = a resource node reacts (tree shake / rock sparks / splash). */
 /** `arrow` / `lootBeam` carry 3D payloads (`arrowVfx` / `lootBeam`); the DOM overlay ignores them. */
-export type FxKind = 'hit' | 'miss' | 'heal' | 'xp' | 'text' | 'loot' | 'swing' | 'hurt' | 'death' | 'revive' | 'node' | 'arrow' | 'lootBeam';
+/** `teleport` = v5 fast travel / Home Teleport (SFX cue; the 3D ring comes from the teleport request). */
+export type FxKind = 'hit' | 'miss' | 'heal' | 'xp' | 'text' | 'loot' | 'swing' | 'hurt' | 'death' | 'revive' | 'node' | 'arrow' | 'lootBeam' | 'teleport';
 
 export interface FxEvent {
   id: number;
