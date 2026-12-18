@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getZoneGates, getZoneNpcs, npcTalkPoint, GATE_PILLAR_OFFSET, GATE_PILLAR_RADIUS, getGateSpawnPoint, findTriggeredGate, ZONE_NPCS, GATE_TRIGGER_RADIUS,
   ALLY_SLOTS, BARRICADE_HALF, BOSS_SLOT, CRYPT_PILLARS, CRYPT_WALLS, EDGE_MARGIN, FARM_FENCE, MONSTER_SLOTS, NAV_BOUNDS, NAV_MAPS,
   PILLAR_RADIUS, PLAYER_HOME, WOODS_BARRICADES, ZONE_RESOURCES, clampToWalkable, segmentClear, wallFootprint, findPath, findResource, inWater, isResourceKey, isWalkable, navFor, onBridge, pathLength, riverSide,
   type NavMap, type SceneZone, type Vec2,
@@ -313,7 +314,7 @@ describe('solid scenery collision (regression: walking through fences / barricad
 
   it('crypt pillars are solid and paths go around them', () => {
     const crypt = navFor('crypt');
-    expect(crypt.blockers.length).toBe(crypt.buildings.length + CRYPT_PILLARS.length);
+    expect(crypt.blockers.length).toBe(crypt.buildings.length + CRYPT_PILLARS.length + getZoneGates('crypt').length * 2);
     for (const p of CRYPT_PILLARS) {
       expect(isWalkable(crypt, { x: p.x, z: p.z })).toBe(false);
       const from = { x: p.x, z: p.z - 2 };
@@ -356,5 +357,66 @@ describe('solid scenery collision (regression: walking through fences / barricad
     for (let i = 1; i < chain.length; i++) expect(Math.hypot(chain[i].x - chain[i - 1].x, chain[i].z - chain[i - 1].z)).toBeLessThan(0.4 * 2 * 0.85);
     expect(chain[0]).toMatchObject({ x: 0, z: 0 });
     expect(chain.at(-1)).toMatchObject({ x: 4, z: 0 });
+  });
+});
+
+describe('connected world', () => {
+  it('links adjacent zones both ways with safe entrances', () => {
+    expect(ZONES.map(z => getZoneGates(z).map(g => g.targetZone))).toEqual([
+      ['woods'], ['farm', 'crypt'], ['woods', 'peak'], ['crypt'], [],
+    ]);
+    for (const zone of ZONES) {
+      for (const gate of getZoneGates(zone)) {
+        const back = getZoneGates(gate.targetZone).find(g => g.id === gate.spawnGateId);
+        expect(back).toMatchObject({ targetZone: zone, spawnGateId: gate.id });
+        expect(gate.id).toBe(`gate_${zone}_${gate.side}`);
+        expect(isWalkable(navFor(zone), gate.pos)).toBe(true);
+        expect(findTriggeredGate(zone, gate.pos, GATE_TRIGGER_RADIUS)).toBe(gate);
+        expect(getGateSpawnPoint(zone, gate.id)).toEqual(gate.spawnPoint);
+        expect(isWalkable(navFor(zone), gate.spawnPoint)).toBe(true);
+        expect(segmentClear(navFor(zone), gate.pos, gate.spawnPoint)).toBe(true);
+        expect(findTriggeredGate(zone, gate.spawnPoint)).toBeUndefined();
+      }
+    }
+  });
+
+  it('places every NPC on walkable ground outside gates', () => {
+    expect(ZONES.map(z => ZONE_NPCS[z].map(n => n.npcId))).toEqual([
+      ['rowan', 'borin', 'maren'], ['lyra'], ['kael'], ['kael'], [],
+    ]);
+    for (const zone of ZONES) {
+      for (const { pos } of ZONE_NPCS[zone]) {
+        expect(isWalkable(navFor(zone), pos)).toBe(true);
+        expect(findTriggeredGate(zone, pos)).toBeUndefined();
+      }
+    }
+  });
+
+  it('gate archway pillars are solid but the gate opening and spawn points stay walkable', () => {
+    for (const zone of ZONES) {
+      const nav = navFor(zone);
+      for (const gate of getZoneGates(zone)) {
+        for (const s of [-1, 1]) expect(isWalkable(nav, { x: gate.pos.x, z: gate.pos.z + s * GATE_PILLAR_OFFSET })).toBe(false);
+        expect(GATE_PILLAR_OFFSET - GATE_PILLAR_RADIUS).toBeGreaterThan(0.5);
+        expect(isWalkable(nav, gate.pos)).toBe(true);
+        expect(isWalkable(nav, gate.spawnPoint)).toBe(true);
+        const path = findPath(nav, PLAYER_HOME, gate.pos);
+        expect(path.at(-1)).toEqual(gate.pos);
+        assertWalkablePath(nav, PLAYER_HOME, path);
+      }
+    }
+  });
+
+  it('getZoneNpcs mirrors ZONE_NPCS and talk points face the approaching hero', () => {
+    for (const zone of ZONES) {
+      expect(getZoneNpcs(zone)).toBe(ZONE_NPCS[zone]);
+      for (const npc of getZoneNpcs(zone)) {
+        const p = npcTalkPoint(npc, PLAYER_HOME);
+        expect(Math.hypot(p.x - npc.pos.x, p.z - npc.pos.z)).toBeCloseTo(1.05);
+        expect(Math.hypot(p.x - PLAYER_HOME.x, p.z - PLAYER_HOME.z)).toBeLessThan(Math.hypot(npc.pos.x - PLAYER_HOME.x, npc.pos.z - PLAYER_HOME.z) + 1e-9);
+      }
+    }
+    const rowan = getZoneNpcs('farm')[0];
+    expect(npcTalkPoint(rowan, rowan.pos)).toEqual({ x: rowan.pos.x, z: rowan.pos.z + 1.05 });
   });
 });

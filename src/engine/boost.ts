@@ -1,11 +1,14 @@
-import { maxHp, type Player } from './player.ts';
+import { storeItem } from './economy.ts';
+import { EQUIP_SLOTS } from './items.ts';
+import { maxMana, maxHp, type Player } from './player.ts';
 import { SKILLS, xpForLevel } from './xp.ts';
 
 /** Level every skill is raised to (at least) by the one-time account boost. */
+export const BOOST40_LEVEL = 40;
 export const BOOST_LEVEL = 20;
 /** Accounts that receive the boost automatically on load (compared trimmed + case-insensitively). */
 export const BOOST_ACCOUNTS: readonly string[] = ['daluie'];
-/** URL query param that requests the boost for any account: `?boost=20`. */
+/** URL query param that requests the boost for any account at level 20 or 40. */
 export const BOOST_PARAM = 'boost';
 
 const normName = (name: string) => name.trim().toLowerCase();
@@ -14,13 +17,15 @@ export function isBoostAccount(name: string): boolean {
   return BOOST_ACCOUNTS.includes(normName(name));
 }
 
-/** True when the query string (e.g. `location.search`) asks for the Level 20 boost. */
+export type BoostLevel = 20 | 40 | false;
+
+export function requestedLevel(search: string): BoostLevel {
+  const value = new URLSearchParams(search).get(BOOST_PARAM)?.trim();
+  return value === '40' ? BOOST40_LEVEL : value === '20' ? BOOST_LEVEL : false;
+}
+
 export function boostRequested(search: string): boolean {
-  try {
-    return new URLSearchParams(search).get(BOOST_PARAM)?.trim() === String(BOOST_LEVEL);
-  } catch {
-    return false;
-  }
+  return !!requestedLevel(search);
 }
 
 /**
@@ -35,16 +40,49 @@ export function applyLevelBoost(p: Player): { player: Player; applied: boolean }
   for (const s of SKILLS) xp[s] = Math.max(xp[s] ?? 0, floor);
   const boosted: Player = { ...p, xp, flags: { ...p.flags, boost20: true } };
   boosted.hp = maxHp(boosted);
+  boosted.mana = maxMana(boosted);
   return { player: boosted, applied: true };
 }
 
-/**
- * Apply the boost if this account qualifies: the named boost accounts always, any account when
- * `search` contains `?boost=20`. Guarded by the persisted flag, so it runs at most once per save.
- */
-export function maybeBoost(p: Player, username: string, search = ''): { player: Player; applied: boolean } {
-  if (!isBoostAccount(username) && !boostRequested(search)) return { player: p, applied: false };
-  return applyLevelBoost(p);
+export function applyLevel40Boost(p: Player) {
+  const unchanged = { player: p, applied: false };
+  if (p.flags?.boost40) return unchanged;
+  const xp = { ...p.xp };
+  for (const skill of SKILLS) xp[skill] = Math.max(xp[skill], xpForLevel(BOOST40_LEVEL));
+  const equipment = { ...p.equipment };
+  let player = { ...p, xp, equipment };
+  for (const slot of EQUIP_SLOTS) {
+    const old = equipment[slot];
+    const rune = 'rune_' + slot;
+    if (old && old !== rune) {
+      const stored = storeItem(player, old);
+      if (!stored) return unchanged;
+      player = stored;
+    }
+    equipment[slot] = rune;
+  }
+  if (!player.bank.runic_staff && !player.inventory.some(s => s?.id === 'runic_staff')) {
+    const stored = storeItem(player, 'runic_staff');
+    if (!stored) return unchanged;
+    player = stored;
+  }
+  return {
+    player: { ...player, hp: maxHp(player), mana: maxMana(player), flags: { ...p.flags, boost40: true } },
+    applied: true,
+  };
+}
+
+export function boostLevelFor(username: string, search: string): BoostLevel {
+  return isBoostAccount(username) ? BOOST40_LEVEL : requestedLevel(search);
+}
+
+export function applyBoost(p: Player, level: BoostLevel) {
+  if (level === BOOST40_LEVEL) return applyLevel40Boost(p);
+  return level ? applyLevelBoost(p) : { player: p, applied: false };
+}
+
+export function maybeBoost(p: Player, username: string, search = '') {
+  return applyBoost(p, boostLevelFor(username, search));
 }
 
 /** `search` with the boost param removed (for history.replaceState); '' when nothing is left. */

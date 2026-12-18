@@ -1,3 +1,4 @@
+import { sanitizeQuests, type QuestProgress } from './questData.ts';
 import { EQUIP_SLOTS, getItem, isItem, type Bonuses, type EquipSlot } from './items.ts';
 import { emptyInventory, addItem, INVENTORY_SIZE, MAX_SAFE_QUANTITY, type Inventory } from './inventory.ts';
 import { HITPOINTS_START_XP, SKILLS, combatLevel, levelForXp, type SkillId } from './xp.ts';
@@ -26,14 +27,17 @@ export interface PlayerStats {
 export interface PlayerFlags {
   /** The Level 20 boost (`applyLevelBoost`) has been applied to this save. */
   boost20?: boolean;
+  boost40?: boolean;
 }
 
 export interface Player {
-  /** Save format version (v2 adds the Mining skill; older saves are migrated by sanitizePlayer). */
-  version: 2;
+  /** Save format version (v3 adds Magic, mana and quests; older saves are migrated by sanitizePlayer). */
+  version: 3;
   name: string;
   xp: Record<SkillId, number>;
   hp: number;
+  mana: number;
+  quests: Record<string, QuestProgress>;
   gp: number;
   inventory: Inventory;
   bank: Record<string, number>;
@@ -54,10 +58,12 @@ export function newPlayer(name: string, now = Date.now()): Player {
   inv = addItem(inv, 'shrimp', 3).inv;
   inv = addItem(inv, 'bread', 2).inv;
   return {
-    version: 2,
+    version: 3,
     name,
     xp,
     hp: 10,
+    mana: manaForLevel(1),
+    quests: {},
     gp: STARTER_GP,
     inventory: inv,
     bank: {},
@@ -82,7 +88,7 @@ export function maxHp(p: Player): number {
 }
 
 export function playerCombatLevel(p: Player): number {
-  return combatLevel(level(p, 'attack'), level(p, 'strength'), level(p, 'defence'), level(p, 'hitpoints'));
+  return combatLevel(level(p, 'attack'), level(p, 'strength'), level(p, 'defence'), level(p, 'hitpoints'), level(p, 'magic'));
 }
 
 export function totalLevel(p: Player): number {
@@ -121,7 +127,7 @@ export function sanitizePlayer(raw: unknown): Player | null {
   /** Whole number in [0, max] (huge / fractional / negative input is clamped or defaulted). */
   const int = (v: unknown, d: number, max = MAX_SAFE_QUANTITY) => Math.min(max, Math.floor(num(v, d)));
   const xpIn = r.xp as Record<string, unknown>;
-  // v1 -> v2 migration: skills missing from older saves (e.g. `mining`) start at 0 XP (level 1).
+  // Skills missing from older saves (e.g. `mining`) start at 0 XP (level 1).
   for (const s of SKILLS) base.xp[s] = Math.min(MAX_XP, num(xpIn[s], base.xp[s]));
   if (base.xp.hitpoints < HITPOINTS_START_XP) base.xp.hitpoints = HITPOINTS_START_XP;
   base.gp = int(r.gp, base.gp, MAX_GP);
@@ -181,10 +187,14 @@ export function sanitizePlayer(raw: unknown): Player | null {
   if (r.flags && typeof r.flags === 'object') {
     const fl = r.flags as Record<string, unknown>;
     if (fl.boost20 === true) base.flags = { ...base.flags, boost20: true };
+    if (fl.boost40 === true) base.flags = { ...base.flags, boost40: true };
   }
   base.createdAt = int(r.createdAt, base.createdAt, Number.MAX_SAFE_INTEGER);
   base.updatedAt = int(r.updatedAt, base.updatedAt, Number.MAX_SAFE_INTEGER);
   base.hp = Math.min(maxHp(base), Math.max(1, Math.floor(num(r.hp, maxHp(base)))));
+  const cap = maxMana(base);
+  base.mana = typeof r.mana === 'number' ? int(Math.max(0, r.mana), cap, cap) : cap;
+  base.quests = sanitizeQuests(r.quests);
   return base;
 }
 
@@ -195,4 +205,11 @@ export function grantXp(p: Player, skill: SkillId, amount: number): { player: Pl
   const xp = { ...p.xp, [skill]: Math.min(MAX_XP, p.xp[skill] + amount) };
   const after = levelForXp(xp[skill]);
   return { player: { ...p, xp }, levelUp: after > before ? after : null };
+}
+
+const manaForLevel = (magic: number) => 10 + 2 * magic;
+
+export function maxMana(p: Player): number {
+  const weapon = p.equipment.weapon;
+  return manaForLevel(level(p, 'magic')) + (weapon ? getItem(weapon).manaBonus ?? 0 : 0);
 }

@@ -201,6 +201,32 @@ describe('http api', () => {
     expect(got.json.updatedAt).toBe(put.json.updatedAt);
   });
 
+  it('rejects a stale / legacy save over a newer stored save with 409 (regression)', async () => {
+    const token = await register('Upgrader');
+    // First write may be a legacy save: nothing stored yet, migrated on the way in.
+    const legacy = { ...newPlayer('Upgrader'), version: 2, gp: 111 };
+    delete legacy.mana;
+    delete legacy.quests;
+    expect((await api('PUT', '/api/save', { save: legacy }, token)).status).toBe(200);
+
+    const v3 = newPlayer('Upgrader');
+    v3.gp = 999;
+    expect((await api('PUT', '/api/save', { save: v3 }, token)).status).toBe(200);
+
+    const stale = { ...v3, version: 2, gp: 1 };
+    const outdated = await api('PUT', '/api/save', { save: stale }, token);
+    expect(outdated.status).toBe(409);
+    expect(outdated.json.error).toBe('Save version outdated — please refresh the app.');
+    const { version: _drop, ...unversioned } = { ...v3, gp: 2 };
+    expect((await api('PUT', '/api/save', { save: unversioned }, token)).status).toBe(409);
+
+    const got = await api('GET', '/api/save', undefined, token);
+    expect(got.json.save.gp).toBe(999);
+    expect(got.json.save.version).toBe(3);
+    // Same-version saves still go through.
+    expect((await api('PUT', '/api/save', { save: { ...v3, gp: 1000 } }, token)).status).toBe(200);
+  });
+
   it('save auth + validation', async () => {
     const token = await register('Saver2');
     expect((await api('PUT', '/api/save', { save: newPlayer('x') })).status).toBe(401);
@@ -633,7 +659,7 @@ describe('auth hardening', () => {
   });
 });
 
-describe('v2: starter gold, Mining & save migration (backend)', () => {
+describe('v3: starter gold, Mining & save migration (backend)', () => {
   const v1Save = (name) => ({
     version: 1,
     name,
@@ -662,17 +688,17 @@ describe('v2: starter gold, Mining & save migration (backend)', () => {
     expect((await api('PUT', '/api/save', { save: v1Save('VetMiner') }, t)).status).toBe(200);
     const got = await api('GET', '/api/save', undefined, t);
     expect(got.json.save.xp.mining).toBe(0);
-    expect(got.json.save.version).toBe(2);
+    expect(got.json.save.version).toBe(3);
     expect(got.json.save.gp).toBe(4321);
     const lb = await api('GET', '/api/leaderboard?limit=100');
     const row = lb.json.entries.find((e) => e.username === 'VetMiner');
-    // 4 combat skills at 20 + 4 non-combat skills (incl. Mining) at 1
-    expect(row.totalLevel).toBe(84);
+    // 4 combat skills at 20 + 5 remaining skills at 1
+    expect(row.totalLevel).toBe(85);
 
     const mined = { ...got.json.save, xp: { ...got.json.save.xp, mining: xpForLevel(50) } };
     expect((await api('PUT', '/api/save', { save: mined }, t)).status).toBe(200);
     const lb2 = await api('GET', '/api/leaderboard?limit=100');
-    expect(lb2.json.entries.find((e) => e.username === 'VetMiner').totalLevel).toBe(84 + 49);
+    expect(lb2.json.entries.find((e) => e.username === 'VetMiner').totalLevel).toBe(85 + 49);
   });
 
   it('migrateSaves rewrites stored v1 rows once (idempotent) and fixes leaderboard columns', async () => {
@@ -689,7 +715,7 @@ describe('v2: starter gold, Mining & save migration (backend)', () => {
     const data = JSON.parse(row.data);
     expect(data.xp.mining).toBe(0);
     expect(data.gp).toBe(4321);
-    expect(row.total_level).toBe(84);
+    expect(row.total_level).toBe(85);
     expect(row.combat_level).toBeGreaterThan(3);
     expect(row.updated_at).toBe(5);
     expect(migrateSaves(db, QUIET)).toBe(0);
@@ -707,8 +733,8 @@ describe('v2: starter gold, Mining & save migration (backend)', () => {
     const insert = db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)');
     insert.run('a', JSON.stringify(v1Save('A')), 1, 0, 83, 0);
     expect(migrateSaves(db, QUIET)).toBe(1);
-    expect(SAVE_SCHEMA_VERSION).toBe(2);
-    expect(version()).toBe(2);
+    expect(SAVE_SCHEMA_VERSION).toBe(3);
+    expect(version()).toBe(3);
     // A later restart does not scan the table at all: a stale row written behind its back stays untouched.
     insert.run('b', JSON.stringify(v1Save('B')), 2, 0, 83, 0);
     const prepared = [];
@@ -748,10 +774,10 @@ describe('v2: starter gold, Mining & save migration (backend)', () => {
     for (let i = 0; i < 7; i++) {
       const row = db.prepare('SELECT data, total_level FROM saves WHERE username_key = ?').get(`u${i}`);
       expect(JSON.parse(row.data).xp.mining).toBe(0);
-      expect(row.total_level).toBe(84);
+      expect(row.total_level).toBe(85);
     }
     expect(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('u3x').data).toBe('{broken');
-    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(2);
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(3);
     db.close();
   });
 
@@ -773,7 +799,7 @@ describe('v2: starter gold, Mining & save migration (backend)', () => {
     expect(db.prepare('PRAGMA user_version').get().user_version).toBe(0);
     expect(JSON.parse(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('r0').data).xp.mining).toBeUndefined(); // rolled back
     expect(migrateSaves(db, QUIET)).toBe(4);
-    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(2);
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(3);
     db.close();
   });
 
@@ -795,10 +821,28 @@ describe('v2: starter gold, Mining & save migration (backend)', () => {
       await new Promise((r) => s.server.listen(0, '127.0.0.1', r));
       const res = await fetch(`http://127.0.0.1:${s.server.address().port}/api/leaderboard`);
       const json = await res.json();
-      expect(json.entries.find((e) => e.username === 'Legacy').totalLevel).toBe(84);
+      expect(json.entries.find((e) => e.username === 'Legacy').totalLevel).toBe(85);
     } finally {
       await s.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it('upgrades a version 2 database and recomputes Magic combat and total levels', async () => {
+  const { openDb } = await import('../server/db.js');
+  const { migrateSaves, MIGRATION_BATCH_SIZE } = await import('../server/app.js');
+  const db = openDb(':memory:');
+  db.exec('PRAGMA user_version = 2');
+  expect(MIGRATION_BATCH_SIZE).toBe(200);
+  const insert = db.prepare('INSERT INTO saves (username_key, data, updated_at) VALUES (?, ?, ?)');
+  insert.run('old', JSON.stringify({ version: 2, name: 'Old', xp: { mining: xpForLevel(10) }, flags: { boost20: true } }), 1);
+  insert.run('mage', JSON.stringify({ name: 'Mage', xp: { magic: xpForLevel(40) } }), 2);
+  expect(migrateSaves(db, QUIET)).toBe(2);
+  const row = db.prepare('SELECT * FROM saves WHERE username_key = ?');
+  expect(JSON.parse(row.get('old').data)).toMatchObject({ version: 3, xp: { magic: 0 }, mana: 12, quests: {}, flags: { boost20: true } });
+  expect(row.get('old').total_level).toBe(27);
+  expect(row.get('mage')).toMatchObject({ total_level: 57, combat_level: 22 });
+  expect(db.prepare('PRAGMA user_version').get().user_version).toBe(3);
+  db.close();
 });

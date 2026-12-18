@@ -3,7 +3,12 @@ import { getMonster } from '../engine/monsters.ts';
 import { TIER_INFO } from '../engine/items.ts';
 import { FxLayer } from '../world/fx.ts';
 import { PLAYER_KEY } from '../world/constants.ts';
-import { resourcesFor, type SceneZone } from '../world/navigation.ts';
+import { getZoneGates, getZoneNpcs, resourcesFor, type SceneZone } from '../world/navigation.ts';
+import { NPCS } from '../engine/questData.ts';
+import { SPELL_MAP } from '../engine/magic.ts';
+import type { SpellVfx } from '../world/fx.ts';
+import { SHEET_ANCHOR } from './ItemActionSheet.tsx';
+import { gateLabel, NpcMarkerBadge } from './npcUi.tsx';
 import { GATHER_NODES } from '../engine/skilling.ts';
 import { AdventurerGlyph, ItemIcon, MonsterGlyph } from './Icons.tsx';
 import type { ViewportProps } from './viewportTypes.ts';
@@ -73,9 +78,43 @@ export default function Viewport2D(props: ViewportProps) {
           void el.offsetWidth;
           el.classList.add('shake');
         }
-      } else if (ev.kind !== 'death' && ev.kind !== 'revive') layer.spawn(ev);
+      } else if (ev.kind !== 'death' && ev.kind !== 'revive') {
+        if (ev.spellVfx) playSpell2D(ev.spellVfx);
+        layer.spawn(ev);
+      }
     }
-  }, [props.fx]);
+  }, [props.fx]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Clean 2D spell feedback: an orb flies from the hero to the target card (lightning strikes from above), then bursts. */
+  function playSpell2D(v: SpellVfx) {
+    const root = rootRef.current;
+    const fxRoot = fxRootRef.current;
+    const target = cardRefs.current.get(v.targetKey);
+    const hero = cardRefs.current.get(PLAYER_KEY);
+    if (!root || !fxRoot || !target) return;
+    const rr = root.getBoundingClientRect();
+    const tr = target.getBoundingClientRect();
+    const tx = tr.left - rr.left + tr.width / 2;
+    const ty = tr.top - rr.top + tr.height / 2;
+    const hr = hero?.getBoundingClientRect();
+    const hx = hr ? hr.left - rr.left + hr.width / 2 : tx;
+    const hy = hr ? hr.top - rr.top + hr.height / 3 : ty + 120;
+    const color = SPELL_MAP[v.spellId]?.color ?? '#7c6cf0';
+    const els: HTMLElement[] = [];
+    const add = (cls: string, style: Record<string, string>) => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.dataset.spell = v.spellId;
+      el.style.setProperty('--spell', color);
+      for (const [k, val] of Object.entries(style)) el.style.setProperty(k, val);
+      fxRoot.appendChild(el);
+      els.push(el);
+    };
+    if (v.spellId === 'lightning_bolt') add('spell2d-bolt', { left: `${tx}px`, height: `${ty}px` });
+    else add('spell2d', { left: `${tx}px`, top: `${ty}px`, '--dx': `${hx - tx}px`, '--dy': `${hy - ty}px` });
+    add('spell2d-burst', { left: `${tx}px`, top: `${ty}px` });
+    setTimeout(() => els.forEach((e) => e.remove()), 1000);
+  }
 
   // No walking in 2D: the player is "there" as soon as a target / node is chosen.
   const onArrive = props.onArrive;
@@ -88,6 +127,8 @@ export default function Viewport2D(props: ViewportProps) {
   }, [spot, onArrive]);
 
   const resources = props.onResource ? resourcesFor(props.zone) : [];
+  const gates = props.onGate ? getZoneGates(props.zone) : [];
+  const npcs = props.onNpc ? getZoneNpcs(props.zone) : [];
   const monsters = props.entities.filter((e) => e.kind === 'monster');
   const allies = props.entities.filter((e) => e.kind === 'ally');
   const weapon = props.player.gear.weapon ? TIER_INFO[props.player.gear.weapon].color : '#8a8a8a';
@@ -100,8 +141,17 @@ export default function Viewport2D(props: ViewportProps) {
   );
 
   return (
-    <div ref={rootRef} className="relative w-full h-full overflow-hidden select-none" style={{ background: BACKDROPS[props.zone] }}>
-      <div className="absolute inset-0 flex flex-col justify-between gap-1 pt-5 pb-3 overflow-hidden">
+    <div
+      ref={rootRef}
+      className="viewport-2d relative w-full h-full overflow-hidden select-none"
+      style={{ background: BACKDROPS[props.zone], minHeight: 'inherit' }}
+      data-testid="viewport-2d"
+    >
+      {/* In-flow scroller: the host panel grows to fit (see `.world-viewport` in index.css); if it
+          is fixed-height (Party Quest, no :has support) the content scrolls instead of clipping
+          NPCs, gates and resource buttons on small phones (375×667). */}
+      <div className="viewport-2d-scroll relative h-full overflow-y-auto overscroll-contain scroll-thin">
+      <div className="min-h-full flex flex-col justify-between gap-1 pt-5 pb-3">
       <div className="flex justify-center gap-2 px-2 flex-wrap">
         {monsters.map((m) => {
           const def = m.monsterId ? getMonster(m.monsterId) : null;
@@ -129,6 +179,35 @@ export default function Viewport2D(props: ViewportProps) {
           );
         })}
       </div>
+      {(gates.length > 0 || npcs.length > 0) && (
+        <div className="flex justify-center gap-1.5 px-2 flex-wrap" {...SHEET_ANCHOR}>
+          {gates.filter((g) => g.side === 'west').map((g) => (
+            <button key={g.id} className="gate-label min-h-[44px]" onClick={() => props.onGate?.(g.id)} aria-label={`Travel to ${g.label}`} data-testid="gate-2d">
+              {gateLabel(g)}
+            </button>
+          ))}
+          {npcs.map((n) => (
+            <button
+              key={n.npcId}
+              className="flex items-center gap-1 rounded-md px-1.5 py-1 min-h-[44px] text-left bg-black/40 border border-gold/40"
+              onClick={() => props.onNpc?.(n.npcId)}
+              aria-label={`Talk to ${NPCS[n.npcId].name}`}
+              data-testid="npc-2d"
+            >
+              <NpcMarkerBadge marker={props.npcMarkers?.[n.npcId]} size="sm" />
+              <span className="npc-plate">
+                {NPCS[n.npcId].name}
+                <small>{NPCS[n.npcId].title}</small>
+              </span>
+            </button>
+          ))}
+          {gates.filter((g) => g.side === 'east').map((g) => (
+            <button key={g.id} className="gate-label min-h-[44px]" onClick={() => props.onGate?.(g.id)} aria-label={`Travel to ${g.label}`} data-testid="gate-2d">
+              {gateLabel(g)}
+            </button>
+          ))}
+        </div>
+      )}
       {resources.length > 0 && (
         <div className="flex justify-center gap-1.5 px-2 flex-wrap">
           {resources.map((r) => {
@@ -187,6 +266,7 @@ export default function Viewport2D(props: ViewportProps) {
           </div>
           {hpBar(props.player.hp, props.player.maxHp)}
         </div>
+      </div>
       </div>
       </div>
       <div ref={fxRootRef} className="absolute inset-0 pointer-events-none" />

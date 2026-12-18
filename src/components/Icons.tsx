@@ -155,6 +155,8 @@ function glyph(icon: IconId, c: string): ReactNode {
           <path d="M12 14 L14 15" stroke={l} strokeWidth={1} />
         </g>
       );
+    case 'staff':
+      return <g {...stroke}><path d="M6 28L22 9" stroke="#ae8056" strokeWidth={4} /><circle cx={23} cy={8} r={6} fill={c} /><circle cx={21} cy={6} r={2} fill={l} /></g>;
     case 'pickaxe':
       return (
         <g {...stroke}>

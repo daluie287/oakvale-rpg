@@ -1,4 +1,6 @@
+import type { NpcMarker } from '../engine/quests.ts';
 import type { GearTints } from '../world/characters.ts';
+import type { NpcId } from '../world/navigation.ts';
 import type { FxEvent } from '../world/fx.ts';
 import type { SceneActivity, SceneEntity } from '../world/SceneManager.ts';
 import type { SceneZone } from '../world/zones.ts';
@@ -11,6 +13,14 @@ export interface ViewEntity extends SceneEntity {
 
 export interface ViewportProps {
   zone: SceneZone;
+  /** Gate the hero just came through (spawns at its matching entrance). */
+  spawnGateId?: string | null;
+  /** Travel through a zone gate (tap / walk into it in 3D, gate button in 2D). */
+  onGate?: (id: string) => void;
+  /** Talk to an NPC (after walking up to it in 3D; immediately in 2D). */
+  onNpc?: (id: NpcId) => void;
+  /** Floating quest marker per NPC (`!` / `?`). */
+  npcMarkers?: Partial<Record<NpcId, NpcMarker>>;
   entities: ViewEntity[];
   player: { name: string; hp: number; maxHp: number; gear: GearTints };
   targetKey: string | null;

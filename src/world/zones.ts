@@ -4,7 +4,9 @@
  */
 import * as THREE from 'three';
 import { basic, box, cone, cyl, lmat, mat, mesh, sphere, torch } from './builders.ts';
-import { CRYPT_PILLARS, CRYPT_WALLS, FARM_FENCE, WOODS_BARRICADES, navFor, resourcesFor, type SceneZone } from './navigation.ts';
+import {
+  CRYPT_PILLARS, CRYPT_WALLS, FARM_FENCE, GATE_PILLAR_OFFSET, WOODS_BARRICADES, getZoneGates, navFor, resourcesFor, type SceneZone, type ZoneGate,
+} from './navigation.ts';
 import {
   animateNode, bridge, buildNode, campfire, caster, instanced, type InstanceSpec, cottage, deadTree, fenceLine, goblinHut, layeredTree, mossyPillar, pathStrip, pineTree, prng,
   riverBand, skyDome, type NodeVisual, type SkyColors,
@@ -32,6 +34,8 @@ export interface ZoneEnv {
   swayers: THREE.Object3D[];
   /** Terrain mesh, raycast for tap-to-walk. */
   ground: THREE.Mesh;
+  /** Physical zone gates (stone archways) — tap or walk into one to travel. */
+  gates: GateVisual[];
   /** Owned geometries / materials to dispose when the zone is swapped. */
   owned: THREE.BufferGeometry[];
   ownedMats: THREE.Material[];
@@ -53,6 +57,7 @@ function newEnv(): ZoneEnv {
     nodes: [],
     swayers: [],
     ground: new THREE.Mesh(),
+    gates: [],
     owned: [],
     ownedMats: [],
   };
@@ -500,6 +505,93 @@ function vault(): ZoneEnv {
   return env;
 }
 
+/** A built zone gate: `root` is raycast for taps; the shimmer & lantern animate. */
+export interface GateVisual {
+  id: string;
+  gate: ZoneGate;
+  root: THREE.Group;
+  shimmer: THREE.Mesh;
+  lantern: THREE.Object3D;
+  /** World height of the floating label anchor. */
+  labelY: number;
+}
+
+const GATE_STONE: Record<SceneZone, string> = { farm: '#a49a88', woods: '#7e8478', crypt: '#6e6c78', peak: '#4a3e3c', vault: '#7a6e60' };
+const GATE_GLOW: Record<SceneZone, string> = { farm: '#ffe6a0', woods: '#9cf0b0', crypt: '#b4a0ff', peak: '#ff9a5a', vault: '#ffd36a' };
+
+/**
+ * Sculpted stone archway: two stone pillars (the only shadow casters — they match the nav blockers),
+ * a lintel with keystone, a hanging lantern, a soft portal shimmer filling the opening, and a wooden
+ * signpost pointing through. Opening faces ±x (the hero walks east / west through it).
+ */
+function gateArch(zone: SceneZone, gate: ZoneGate, env: ZoneEnv): GateVisual {
+  const root = new THREE.Group();
+  root.position.set(gate.pos.x, 0, gate.pos.z);
+  root.userData.gateId = gate.id;
+  const stone = lmat(GATE_STONE[zone], stoneTexture(zone !== 'peak'));
+  const H = 2.9;
+  for (const s of [-1, 1]) {
+    const z = s * GATE_PILLAR_OFFSET;
+    root.add(mesh(box(0.62, 0.28, 0.62), stone, 0, 0.14, z));
+    root.add(caster(mesh(cyl(0.24, 0.29, H - 0.5, 10), stone, 0, 0.28 + (H - 0.5) / 2, z)));
+    root.add(mesh(box(0.56, 0.22, 0.56), stone, 0, H - 0.1, z));
+  }
+  // lintel with a gentle arch (three blocks) and a keystone
+  const span = GATE_PILLAR_OFFSET * 2 + 0.6;
+  root.add(mesh(box(0.5, 0.34, span), stone, 0, H + 0.17, 0));
+  for (const s of [-1, 1]) {
+    const haunch = mesh(box(0.44, 0.26, 0.7), stone, 0, H - 0.18, s * (GATE_PILLAR_OFFSET - 0.42));
+    haunch.rotation.x = s * 0.5;
+    root.add(haunch);
+  }
+  root.add(mesh(box(0.56, 0.5, 0.42), lmat('#c8b890', stoneTexture(false)), 0, H + 0.28, 0));
+  // hanging lantern
+  const glow = GATE_GLOW[zone];
+  const lantern = new THREE.Group();
+  lantern.position.set(0, H - 0.05, 0);
+  lantern.add(mesh(cyl(0.012, 0.012, 0.36, 4), mat('#2a2420'), 0, -0.18, 0));
+  lantern.add(mesh(box(0.2, 0.26, 0.2), mat('#3a2a1a'), 0, -0.48, 0));
+  lantern.add(mesh(sphere(0.08, 10, 8), basic(glow), 0, -0.48, 0));
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: glow, transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }));
+  env.ownedMats.push(halo.material);
+  halo.scale.setScalar(0.9);
+  halo.position.y = -0.48;
+  lantern.add(halo);
+  root.add(lantern);
+  // portal shimmer filling the opening (own material: its opacity animates)
+  const shimmerMat = new THREE.MeshBasicMaterial({
+    color: glow, map: glowTexture(), transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  });
+  env.ownedMats.push(shimmerMat);
+  const shimmerGeo = new THREE.PlaneGeometry(GATE_PILLAR_OFFSET * 2 - 0.4, H - 0.3);
+  env.owned.push(shimmerGeo);
+  const shimmer = new THREE.Mesh(shimmerGeo, shimmerMat);
+  shimmer.position.set(0, (H - 0.3) / 2 + 0.05, 0);
+  shimmer.rotation.y = Math.PI / 2;
+  root.add(shimmer);
+  // wooden signpost on the inward side, arrow pointing through the gate
+  const out = gate.side === 'east' ? 1 : -1;
+  const sign = new THREE.Group();
+  sign.position.set(-out * 1.0, 0, GATE_PILLAR_OFFSET + 0.75);
+  const wood = mat('#7a5530');
+  sign.add(mesh(box(0.1, 1.3, 0.1), wood, 0, 0.65, 0));
+  const board = mesh(box(0.7, 0.22, 0.06), mat('#9a7040'), out * 0.2, 1.12, 0);
+  sign.add(board);
+  const tip = mesh(cone(0.13, 0.2, 4), mat('#9a7040'), out * 0.62, 1.12, 0);
+  tip.rotation.z = -out * Math.PI / 2;
+  sign.add(tip);
+  root.add(sign);
+  return { id: gate.id, gate, root, shimmer, lantern, labelY: H + 0.85 };
+}
+
+function addGates(zone: SceneZone, env: ZoneEnv) {
+  for (const gate of getZoneGates(zone)) {
+    const v = gateArch(zone, gate, env);
+    env.group.add(v.root);
+    env.gates.push(v);
+  }
+}
+
 export function buildZone(zone: SceneZone): ZoneEnv {
   const env = (() => {
     switch (zone) {
@@ -515,6 +607,7 @@ export function buildZone(zone: SceneZone): ZoneEnv {
         return vault();
     }
   })();
+  addGates(zone, env);
   const sky = skyDome(env.sky);
   env.group.add(sky.mesh);
   env.owned.push(sky.geo);
@@ -565,6 +658,11 @@ export function animateZone(env: ZoneEnv, t: number, dt: number) {
     c.rotation.x = Math.sin(t * 0.7 + i) * 0.02;
   });
   env.nodes.forEach((n, i) => animateNode(n, t, dt, i));
+  env.gates.forEach((g, i) => {
+    (g.shimmer.material as THREE.MeshBasicMaterial).opacity = 0.22 + 0.12 * Math.sin(t * 2.2 + i);
+    g.shimmer.scale.y = 1 + 0.02 * Math.sin(t * 3.1 + i);
+    g.lantern.rotation.z = Math.sin(t * 1.4 + i) * 0.08;
+  });
   for (const o of env.group.children) {
     if (o.userData.flame) o.scale.y = 0.85 + 0.2 * Math.sin(t * 18 + o.id);
     else if (o.userData.ember !== undefined) {

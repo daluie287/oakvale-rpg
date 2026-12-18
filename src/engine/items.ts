@@ -21,6 +21,10 @@ export interface ItemDef {
   slot?: EquipSlot;
   tier?: TierId;
   bonuses?: Bonuses;
+  magicBonus?: number;
+  manaBonus?: number;
+  /** Magic Staves: colour of the glowing crystal orb (3D hero + icons). */
+  glow?: string;
   req?: { skill: SkillId; level: number };
   /** Pickaxes: Mining speed multiplier (shorter swing interval). */
   speed?: number;
@@ -31,7 +35,7 @@ export interface ItemDef {
 }
 
 export type IconId =
-  | 'sword' | 'shield' | 'helm' | 'body' | 'legs' | 'fish' | 'meat' | 'log' | 'feather'
+  | 'staff' | 'sword' | 'shield' | 'helm' | 'body' | 'legs' | 'fish' | 'meat' | 'log' | 'feather'
   | 'bone' | 'hide' | 'gem' | 'trophy' | 'bread' | 'burnt' | 'crown' | 'coins' | 'ore' | 'pickaxe';
 
 export const TIERS = ['bronze', 'iron', 'steel', 'mithril', 'adamant', 'rune'] as const;
@@ -79,6 +83,26 @@ function gearItems(): ItemDef[] {
 }
 
 const BASE_ITEMS: ItemDef[] = [
+  {
+    id: 'apprentice_staff', name: 'Apprentice Staff', kind: 'gear', slot: 'weapon', stackable: false,
+    req: { skill: 'magic', level: 1 }, value: 150, bonuses: { att: 2, str: 2, def: 0 },
+    magicBonus: 6, manaBonus: 5, tier: 'bronze', color: '#8a6b48', glow: '#a6d8ff', icon: 'staff',
+  },
+  {
+    id: 'elemental_staff', name: 'Elemental Staff', kind: 'gear', slot: 'weapon', stackable: false,
+    req: { skill: 'magic', level: 20 }, value: 1200, bonuses: { att: 8, str: 6, def: 0 },
+    magicBonus: 18, manaBonus: 15, tier: 'mithril', color: '#4d7ad8', glow: '#ff8a3a', icon: 'staff',
+  },
+  {
+    id: 'runic_staff', name: 'Runic Staff', kind: 'gear', slot: 'weapon', stackable: false,
+    req: { skill: 'magic', level: 35 }, value: 4200, bonuses: { att: 14, str: 10, def: 0 },
+    magicBonus: 34, manaBonus: 30, tier: 'rune', color: '#3fb6c8', glow: '#62f4ff', icon: 'staff',
+  },
+  {
+    id: 'demon_slayer_trophy', name: 'Demon Slayer Trophy', kind: 'trophy', stackable: false,
+    value: 10000, color: '#d9483b', icon: 'trophy',
+    desc: 'Awarded by Warden Kael for slaying the Lesser Demons of Ashen Peak.',
+  },
   // Drops & resources
   { id: 'feathers', name: 'Feathers', kind: 'resource', stackable: true, value: 2, color: '#f2efe6', icon: 'feather' },
   { id: 'bones', name: 'Bones', kind: 'resource', stackable: true, value: 5, color: '#e6dcc4', icon: 'bone' },

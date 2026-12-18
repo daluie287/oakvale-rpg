@@ -221,3 +221,61 @@ button:disabled {
 }
 @keyframes sheet-in { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .item-sheet { animation: none; } }
+
+/* ---- v3: NPC quest markers, gate labels, spell bar, 2D spell feedback ---- */
+.npc-marker {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 1.35rem; height: 1.6rem; padding: 0 0.2rem;
+  font: 900 1.35rem/1 Georgia, 'Times New Roman', serif;
+  text-shadow: 0 0 2px #000, 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+  animation: marker-bob 1.4s ease-in-out infinite;
+}
+.npc-marker-sm { font-size: 1rem; height: 1.1rem; min-width: 1rem; }
+.npc-marker-available { color: #f2c230; }
+.npc-marker-ready { color: #ffe45c; filter: drop-shadow(0 0 4px rgba(255, 220, 80, 0.85)); }
+.npc-marker-active { color: #c8ccd4; }
+@keyframes marker-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+.npc-plate {
+  font: 700 11px/1.15 Georgia, serif; color: #ffe9a8; white-space: nowrap;
+  text-shadow: 1px 1px 0 #000, -1px 1px 0 #000;
+}
+.npc-plate small { display: block; font-weight: 400; font-size: 9px; color: #e8dcc8; opacity: 0.85; text-align: center; }
+.gate-label {
+  pointer-events: auto; min-height: 44px; padding: 2px 8px;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 6px;
+  font: 700 12px/1.2 Georgia, serif; color: #fff2c8; white-space: nowrap;
+  background: rgba(20, 14, 8, 0.62); border: 1px solid rgba(212, 168, 67, 0.75);
+  text-shadow: 1px 1px 0 #000;
+}
+.spell-btn { position: relative; overflow: hidden; min-height: 52px; }
+.spell-cd {
+  position: absolute; inset: 0; background: rgba(0, 0, 0, 0.55); transform-origin: left;
+  animation: spell-cd var(--cd, 1400ms) linear forwards; pointer-events: none;
+}
+@keyframes spell-cd { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.spell2d {
+  position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 9999px; pointer-events: none;
+  background: radial-gradient(circle, #fff 0%, var(--spell) 45%, transparent 72%);
+  animation: spell2d-fly 0.45s ease-in forwards;
+}
+.spell2d-burst {
+  position: absolute; width: 70px; height: 70px; margin: -35px 0 0 -35px; border-radius: 9999px; pointer-events: none;
+  border: 3px solid var(--spell); box-shadow: 0 0 14px var(--spell), inset 0 0 12px var(--spell);
+  animation: spell2d-burst 0.5s ease-out 0.4s both;
+}
+.spell2d-bolt {
+  position: absolute; width: 6px; margin-left: -3px; top: 0; pointer-events: none;
+  background: linear-gradient(180deg, transparent, #fff 30%, var(--spell)); box-shadow: 0 0 10px var(--spell);
+  clip-path: polygon(40% 0, 100% 35%, 55% 40%, 100% 75%, 0 100%, 45% 60%, 0 55%);
+  animation: spell2d-strike 0.4s ease-out both;
+}
+@keyframes spell2d-fly { from { transform: translate(var(--dx), var(--dy)) scale(0.6); opacity: 1; } to { transform: translate(0, 0) scale(1.2); opacity: 0.2; } }
+@keyframes spell2d-burst { from { transform: scale(0.2); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
+@keyframes spell2d-strike { 0% { opacity: 0; } 15% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .npc-marker, .spell2d, .spell2d-burst, .spell2d-bolt { animation: none; }
+  /* No sweep: a subtle static "cooling down" dim, unmounted by SpellBar when the cooldown ends. */
+  .spell-cd { animation: none; transform: none; background: rgba(0, 0, 0, 0.28); }
+}
+/* 2D fallback: let the World panel grow to fit NPCs, gates and resources instead of clipping. */
+.world-viewport:has(> .viewport-2d) { height: auto; max-height: none; }

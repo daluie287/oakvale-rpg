@@ -1,4 +1,4 @@
-import { maxHp, playerCombatLevel, type Player } from '../engine/player.ts';
+import { maxHp, maxMana, playerCombatLevel, type Player } from '../engine/player.ts';
 import { fmtNum } from '../lib/format.ts';
 import { CoinsIcon, UiIcon } from './Icons.tsx';
 import { Bar } from './ui.tsx';
@@ -17,8 +17,13 @@ export default function Hud({ player, use3D, onToggle3D, sync, serverMode, onSet
           <div className="text-sm font-bold truncate text-parch leading-tight">{player.name}</div>
           <div className="text-[10px] font-mono text-gold leading-tight">Combat {playerCombatLevel(player)}</div>
         </div>
-        <div className={`flex-1 min-w-[70px] ${low ? 'animate-pulse' : ''}`}>
-          <Bar value={player.hp} max={mhp} height={16} label={`${player.hp}/${mhp}`} />
+        <div className="flex-1 min-w-[70px] flex flex-col gap-0.5">
+          <div className={low ? 'animate-pulse' : ''}>
+            <Bar value={player.hp} max={mhp} height={14} label={`${player.hp}/${mhp}`} />
+          </div>
+          <div data-testid="hud-mana" aria-label={`Mana ${player.mana} of ${maxMana(player)}`}>
+            <Bar value={player.mana} max={maxMana(player)} color="#2f7fe0" back="#16233a" height={11} label={`${player.mana}/${maxMana(player)} mp`} />
+          </div>
         </div>
         <div className="flex items-center gap-1 text-gold font-mono text-xs shrink-0">
           <CoinsIcon size={16} />

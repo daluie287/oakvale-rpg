@@ -295,3 +295,145 @@ describe('helpers', () => {
     expect(gearTints(hero('iron_pickaxe', 5)).pickaxe).toBeUndefined();
   });
 });
+
+describe('connected world and magic', () => {
+  function mage() {
+    const p = hero();
+    p.xp.magic = xpForLevel(50);
+    p.mana = 50;
+    return p;
+  }
+
+  it('stops activities, closes NPCs and tracks gate and quick visits', () => {
+    mount(hero());
+    act(() => {
+      game.openNpc('rowan');
+      game.startCook('raw_shrimp');
+    });
+    expect(game.activeNpcId).toBe('rowan');
+    act(() => game.travelThroughGate('gate_farm_east'));
+    expect(game.activeNpcId).toBeNull();
+    expect(game.activity.type).toBe('idle');
+    expect(game.zone).toBe('woods');
+    expect(game.spawnGateId).toBe('gate_woods_west');
+    act(() => {
+      game.acceptQuest('echoes_crypt');
+      game.target(game.spawns[0].key);
+      game.travelThroughGate('gate_woods_east');
+    });
+    expect(game.targetKey).toBeNull();
+    expect(game.spawnGateId).toBe('gate_crypt_west');
+    expect(game.player.quests.echoes_crypt?.counts).toEqual([1, 0]);
+    act(() => game.setZone('peak'));
+    expect(game.spawnGateId).toBeNull();
+    act(() => game.openNpc('kael'));
+    expect(game.activeNpcId).toBe('kael');
+  });
+
+  it('chills one retaliation, enforces shared cooldown and regenerates mana', () => {
+    const p = mage();
+    mount(p);
+    act(() => game.castCombatSpell('fireball'));
+    expect(game.toasts.at(-1)?.text).toMatch(/Target a monster/);
+    act(() => game.setZone('crypt'));
+    vi.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.5);
+    act(() => {
+      game.acceptQuest('trial_elements');
+      game.target(game.spawns[0].key);
+      game.castCombatSpell('frost_blast');
+      game.castCombatSpell('fireball');
+    });
+    expect(game.spellVfx).toMatchObject({ spellId: 'frost_blast', hit: true, damage: 9, monsterId: 'skeleton' });
+    expect(game.player.mana).toBe(40);
+    expect(game.player.xp.magic).toBeGreaterThan(p.xp.magic);
+    expect(game.player.quests.trial_elements?.counts).toEqual([0, 1, 0]);
+    const swings = () => game.fx.filter(f => f.kind === 'swing' && f.anchor === game.targetKey);
+    advance(700);
+    expect(swings()).toHaveLength(0);
+    expect(game.player.mana).toBe(41);
+    advance(TICK_MS);
+    expect(swings()).toHaveLength(1);
+    act(() => game.flee());
+    advance(2500);
+    expect(game.player.mana).toBe(45);
+  });
+
+  it('a rejected auto-target cast never cancels gathering or starts a fight (regression)', () => {
+    const gathering = () => {
+      act(() => game.startGather('copper_rock'));
+      expect(game.activity).toMatchObject({ type: 'gather', nodeId: 'copper_rock' });
+    };
+    const expectUntouched = (toast: RegExp) => {
+      expect(game.toasts.at(-1)?.text).toMatch(toast);
+      expect(game.activity).toMatchObject({ type: 'gather', nodeId: 'copper_rock' });
+      expect(game.targetKey).toBeNull();
+    };
+    // Locked level: Magic 1 cannot cast Fireball.
+    const low = hero('bronze_pickaxe');
+    low.mana = 50;
+    mount(low);
+    gathering();
+    act(() => game.castCombatSpell('fireball', { autoTarget: true }));
+    expectUntouched(/higher Magic level/);
+    // Not enough mana.
+    act(() => game.setPlayer({ ...game.player, xp: { ...game.player.xp, magic: xpForLevel(50) }, mana: 2 }));
+    gathering();
+    act(() => game.castCombatSpell('fireball', { autoTarget: true }));
+    expectUntouched(/more mana/);
+    // Cooldown: a successful cast, then flee back to gathering and cast again immediately.
+    act(() => game.setPlayer({ ...game.player, mana: 50 }));
+    act(() => game.castCombatSpell('arcane_bolt', { autoTarget: true }));
+    expect(game.activity.type).toBe('combat');
+    act(() => game.flee());
+    gathering();
+    act(() => game.castCombatSpell('arcane_bolt', { autoTarget: true }));
+    expectUntouched(/cooling down/);
+    expect(game.player.mana).toBe(46);
+  });
+
+  it('counts spell and melee kills once each across auto-fight respawns', () => {
+    mount(mage());
+    act(() => {
+      game.acceptQuest('echoes_crypt');
+      game.setZone('crypt');
+    });
+    const key = game.spawns[0].key;
+    vi.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.99);
+    act(() => {
+      game.target(key);
+      game.castCombatSpell('arcane_nova');
+    });
+    expect(game.spawns[0].dead).toBe(true);
+    expect(game.player.quests.echoes_crypt?.counts).toEqual([1, 1]);
+    advance(4000);
+    expect(game.spawns[0].dead).toBe(false);
+    vi.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.99);
+    advance(700);
+    vi.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.99);
+    advance(TICK_MS);
+    expect(game.player.quests.echoes_crypt?.counts).toEqual([1, 2]);
+  });
+
+  it('tracks mining and cooking and celebrates newly ready quests and rewards', () => {
+    const p = hero('bronze_pickaxe');
+    p.inventory = addItem(p.inventory, 'raw_shrimp', 2).inv;
+    mount(p);
+    act(() => {
+      game.acceptQuest('borins_forge');
+      game.startGather('copper_rock');
+    });
+    advance(5000);
+    expect(game.player.quests.borins_forge?.counts).toEqual([3]);
+    expect(game.toasts.at(-1)?.text).toMatch(/ready to turn in/);
+    vi.mocked(Math.random).mockReturnValue(0.99);
+    act(() => {
+      game.acceptQuest('oakvale_stew');
+      game.startCook('raw_shrimp');
+    });
+    advance(2 * TICK_MS);
+    expect(game.player.quests.oakvale_stew?.counts).toEqual([2]);
+    act(() => game.turnInQuest('oakvale_stew'));
+    expect(game.player.quests.oakvale_stew?.completed).toBe(true);
+    expect(game.levelUp?.skill).toBe('cooking');
+  });
+});

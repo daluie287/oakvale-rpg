@@ -8,3 +8,6 @@ export * from './economy.ts';
 export * from './combat.ts';
 export * from './skilling.ts';
 export * from './pq.ts';
+export * from './boost.ts';
+export * from './magic.ts';
+export * from './quests.ts';

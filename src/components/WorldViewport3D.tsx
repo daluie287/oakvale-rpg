@@ -3,6 +3,9 @@ import { FxLayer } from '../world/fx.ts';
 import { PLAYER_KEY, SceneManager } from '../world/SceneManager.ts';
 import type { ViewportProps } from './viewportTypes.ts';
 import { UiIcon } from './Icons.tsx';
+import { NPCS } from '../engine/questData.ts';
+import { getZoneGates, getZoneNpcs } from '../world/navigation.ts';
+import { gateLabel, NpcMarkerBadge } from './npcUi.tsx';
 
 /**
  * Three.js world view with HTML overlays (hitsplats, XP drops, HP bars, names)
@@ -18,6 +21,8 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
   const propsRef = useRef(props);
   propsRef.current = props;
   const barRefs = useRef(new Map<string, HTMLDivElement>());
+  /** Floating NPC nameplates / gate labels: element + anchor height fraction. */
+  const tagRefs = useRef(new Map<string, { el: HTMLElement; h: number }>());
   const [ready, setReady] = useState(false);
 
   // Create / dispose the scene once.
@@ -28,6 +33,8 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
       const free = !!propsRef.current.onGround;
       sm = new SceneManager(host, {
         onPick: (key) => propsRef.current.onTarget(key),
+        onGate: (id) => propsRef.current.onGate?.(id),
+        onNpc: (id) => propsRef.current.onNpc?.(id),
         onResource: free ? (key) => propsRef.current.onResource?.(key) : undefined,
         onGround: free ? (x, z) => propsRef.current.onGround?.(x, z) : undefined,
         onArrive: (key) => propsRef.current.onArrive?.(key),
@@ -58,6 +65,15 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
         el.style.visibility = 'visible';
         el.style.transform = `translate(${tmp.x}px, ${tmp.y}px) translate(-50%, -100%)`;
       }
+      for (const [key, { el, h }] of tagRefs.current) {
+        sm.project(key, tmp, h);
+        if (!tmp.visible) {
+          el.style.visibility = 'hidden';
+          continue;
+        }
+        el.style.visibility = 'visible';
+        el.style.transform = `translate(${tmp.x}px, ${tmp.y}px) translate(-50%, -100%)`;
+      }
     });
     // Tell the game loop a live 3D scene is walking the player (so actions wait for real arrival);
     // a hidden page pauses the render loop, so report inactive then and actions start right away.
@@ -81,8 +97,8 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
   useEffect(() => {
     const sm = sceneRef.current;
     if (!sm) return;
-    sm.setZone(props.zone);
-  }, [props.zone, ready]);
+    sm.setZone(props.zone, props.spawnGateId);
+  }, [props.zone, props.spawnGateId, ready]);
 
   useEffect(() => {
     sceneRef.current?.setPlayerGear(props.player.gear);
@@ -115,7 +131,10 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
       else if (ev.kind === 'death') sm.playDeath(ev.anchor);
       else if (ev.kind === 'revive') sm.revive(ev.anchor);
       else if (ev.kind === 'node') sm.pulseNode(ev.anchor);
-      else fxl.spawn(ev);
+      else {
+        if (ev.spellVfx) sm.playSpell(ev.spellVfx.spellId, ev.spellVfx.targetKey);
+        fxl.spawn(ev);
+      }
     }
   }, [props.fx, ready]);
 
@@ -149,6 +168,40 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
             </div>
           </div>
         ))}
+        {getZoneNpcs(props.zone).map((n) => (
+          <div
+            key={`npc:${n.npcId}`}
+            ref={(el) => {
+              if (el) tagRefs.current.set(`npc:${n.npcId}`, { el, h: 1.12 });
+              else tagRefs.current.delete(`npc:${n.npcId}`);
+            }}
+            className="absolute left-0 top-0 flex flex-col items-center"
+            style={{ visibility: 'hidden' }}
+            data-testid={`npc-tag-${n.npcId}`}
+          >
+            <NpcMarkerBadge marker={props.npcMarkers?.[n.npcId]} />
+            <div className="npc-plate">
+              {NPCS[n.npcId].name}
+              <small>{NPCS[n.npcId].title}</small>
+            </div>
+          </div>
+        ))}
+        {props.onGate &&
+          getZoneGates(props.zone).map((g) => (
+            <button
+              key={`gate:${g.id}`}
+              ref={(el) => {
+                if (el) tagRefs.current.set(`gate:${g.id}`, { el, h: 1 });
+                else tagRefs.current.delete(`gate:${g.id}`);
+              }}
+              className="gate-label absolute left-0 top-0"
+              style={{ visibility: 'hidden' }}
+              onClick={() => sceneRef.current?.tapGate(g.id)}
+              aria-label={`Travel to ${g.label}`}
+            >
+              {gateLabel(g)}
+            </button>
+          ))}
         <div ref={fxRootRef} className="absolute inset-0" />
       </div>
       <button

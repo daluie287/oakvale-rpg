@@ -77,7 +77,7 @@ export default function App() {
       session={boot.session}
       initial={boot.player}
       boosted={boot.boosted}
-      boostEligible={boot.boostEligible}
+      boostLevel={boot.boostLevel}
       serverSync={boot.sync}
       settings={settings}
       onSettings={setSettings}

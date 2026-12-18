@@ -11,11 +11,16 @@ import { getItem, TIER_INFO, type TierId } from '../engine/items.ts';
 import { getMonster, ZONE_MAP, type ZoneId } from '../engine/monsters.ts';
 import { level, maxHp, type Player } from '../engine/player.ts';
 import { bestPickaxe, cook, gather, GATHER_NODES, isGatherNode, pickaxeHint, RECIPE_MAP, skillTickMs } from '../engine/skilling.ts';
-import { SKILL_NAMES, SKILL_SHORT, type SkillId } from '../engine/xp.ts';
-import { makeFx, type FxEvent } from '../world/fx.ts';
+import { canCastSpell, castEncounterSpell, regenMana, SPELL_MAP, type SpellId } from '../engine/magic.ts';
+import {
+  acceptQuest as startQuest, turnInQuest as finishQuest, isQuestReadyToTurnIn,
+  QUESTS, recordQuestEvent, type QuestId,
+} from '../engine/quests.ts';
+import { SKILLS, SKILL_NAMES, SKILL_SHORT, type SkillId } from '../engine/xp.ts';
+import { makeFx, type FxEvent, type SpellVfx } from '../world/fx.ts';
 import { PLAYER_KEY } from '../world/constants.ts';
 import type { GearTints } from '../world/characters.ts';
-import { findResource, resourcesFor } from '../world/navigation.ts';
+import { getZoneGates, ZONE_NPCS, type NpcId, findResource, resourcesFor } from '../world/navigation.ts';
 
 export interface Toast {
   id: number;
@@ -50,6 +55,8 @@ export const RESPAWN_MS = 4000;
  * (cross-river walks take ~7–9 s), this only guards against a scene that silently stops reporting.
  */
 export const APPROACH_TIMEOUT_MS = 18000;
+/** Shared cooldown between combat spells. */
+export const SPELL_COOLDOWN_MS = 1400;
 /** First swing lands this long after arriving next to a monster. */
 const FIRST_SWING_MS = 350;
 
@@ -73,7 +80,10 @@ export function gearTints(p: Player): GearTints {
     const id = p.equipment[slot];
     return id ? (getItem(id).tier as TierId | undefined) : undefined;
   };
-  return { weapon: t('weapon'), shield: t('shield'), helm: t('helm'), body: t('body'), legs: t('legs'), pickaxe: bestPickaxe(p)?.tier };
+  const tints: GearTints = { weapon: t('weapon'), shield: t('shield'), helm: t('helm'), body: t('body'), legs: t('legs'), pickaxe: bestPickaxe(p)?.tier };
+  const weapon = p.equipment.weapon ? getItem(p.equipment.weapon) : null;
+  if (weapon?.icon === 'staff') tints.staff = weapon.glow ?? weapon.color;
+  return tints;
 }
 
 export function tierColor(t?: TierId) {
@@ -90,6 +100,12 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   ]);
   const [fx, setFx] = useState<FxEvent[]>([]);
   const [zone, setZoneState] = useState<ZoneId>('farm');
+  const [spawnGateId, setSpawnGateId] = useState<string | null>(null);
+  const [activeNpcId, setActiveNpcId] = useState<NpcId | null>(null);
+  const [spellVfx, setSpellVfx] = useState<SpellVfx | null>(null);
+  /** `performance.now()` timestamp when the shared spell cooldown ends (0 = never cast). */
+  const [spellCooldownUntil, setSpellCooldownUntil] = useState(0);
+  const nextSpell = useRef(0);
   const [spawns, setSpawns] = useState<Spawn[]>(() => spawnsFor('farm'));
   const spawnsRef = useRef(spawns);
   const [targetKey, setTargetKey] = useState<string | null>(null);
@@ -108,23 +124,31 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   const autoFightRef = useRef(autoFight);
   autoFightRef.current = autoFight;
 
-  const setPlayer = useCallback(
-    (next: Player | ((p: Player) => Player)) => {
-      const value = typeof next === 'function' ? next(playerRef.current) : next;
-      if (value === playerRef.current) return;
-      const stamped = { ...value, updatedAt: Date.now() };
-      playerRef.current = stamped;
-      setPlayerState(stamped);
-      onChange(stamped);
-    },
-    [onChange],
-  );
-
   const toast = useCallback((text: string, kind: Toast['kind'] = 'info') => {
     const id = uid++;
     setToasts((t) => [...t.slice(-3), { id, text, kind }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2600);
   }, []);
+
+  const setPlayer = useCallback(
+    (next: Player | ((p: Player) => Player)) => {
+      const value = typeof next === 'function' ? next(playerRef.current) : next;
+      if (value === playerRef.current) return;
+      const before = playerRef.current;
+      if (value.quests !== before.quests) {
+        for (const q of QUESTS) {
+          if (isQuestReadyToTurnIn(value, q.id) && !isQuestReadyToTurnIn(before, q.id)) {
+            toast(q.name + ' is ready to turn in!', 'good');
+          }
+        }
+      }
+      const stamped = { ...value, updatedAt: Date.now() };
+      playerRef.current = stamped;
+      setPlayerState(stamped);
+      onChange(stamped);
+    },
+    [onChange, toast],
+  );
 
   const message = useCallback((text: string, color?: string) => {
     setMessages((m) => [...m.slice(-(MAX_MSGS - 1)), { id: uid++, text, color }]);
@@ -186,11 +210,36 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     if (activityRef.current.type === 'combat') setActivity({ type: 'idle' });
   }, [setActivity]);
 
-  const setZone = useCallback(
-    (z: ZoneId) => {
+  const openNpc = useCallback((id: NpcId) => {
+    if (ZONE_NPCS[zoneRef.current].some(n => n.npcId === id)) setActiveNpcId(id);
+  }, []);
+  const closeNpc = useCallback(() => setActiveNpcId(null), []);
+
+  const acceptQuest = useCallback((id: QuestId) => {
+    const result = startQuest(playerRef.current, id);
+    setPlayer(result.player);
+    toast(result.message, result.ok ? 'good' : 'bad');
+  }, [setPlayer, toast]);
+
+  const turnInQuest = useCallback((id: QuestId) => {
+    const before = playerRef.current;
+    const result = finishQuest(before, id);
+    setPlayer(result.player);
+    toast(result.message, result.ok ? 'good' : 'bad');
+    for (const skill of SKILLS) {
+      const after = level(result.player, skill);
+      if (after > level(before, skill)) celebrate(skill, after);
+    }
+  }, [setPlayer, toast, celebrate]);
+
+  const enterZone = useCallback(
+    (z: ZoneId, entrance: string | null) => {
       stopCombat();
-      if (activityRef.current.type === 'gather' && activityRef.current.spot) setActivity({ type: 'idle' });
-      approachRef.current = null;
+      setActivity({ type: 'idle' });
+      closeNpc();
+      setSpellVfx(null);
+      setSpawnGateId(entrance);
+      setPlayer(p => recordQuestEvent(p, { kind: 'visit', zone: z, viaGate: entrance !== null }));
       zoneRef.current = z;
       setZoneState(z);
       const s = spawnsFor(z);
@@ -198,8 +247,14 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       setSpawns(s);
       message(`You travel to ${ZONE_MAP[z].name}.`);
     },
-    [stopCombat, message, setActivity],
+    [stopCombat, message, setActivity, closeNpc, setPlayer],
   );
+
+  const setZone = useCallback((z: ZoneId) => enterZone(z, null), [enterZone]);
+  const travelThroughGate = useCallback((id: string) => {
+    const gate = getZoneGates(zoneRef.current).find(g => g.id === id);
+    if (gate) enterZone(gate.targetZone, gate.spawnGateId);
+  }, [enterZone]);
 
   /**
    * Attack a monster. With `walk` (3D world), the first swing waits until the scene reports
@@ -213,7 +268,7 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       const switching = targetRef.current !== key;
       targetRef.current = key;
       setTargetKey(key);
-      const enc = startEncounter(sp.monsterId);
+      const enc = !switching && encRef.current ? encRef.current : startEncounter(sp.monsterId);
       enc.monsterHp = sp.hp;
       encRef.current = enc;
       if (activityRef.current.type !== 'combat') {
@@ -288,11 +343,7 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     [celebrate, message, pushFx, toast],
   );
 
-  const doCombatTick = useCallback(() => {
-    const enc = encRef.current;
-    const key = targetRef.current;
-    if (!enc || !key) return;
-    const res = combatTick(playerRef.current, enc, Math.random);
+  const applyCombat = useCallback((res: ReturnType<typeof combatTick>, key: string) => {
     encRef.current = res.encounter;
     setPlayer(res.player);
     updateSpawns((list) =>
@@ -312,6 +363,44 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       if (zone !== 'farm') setZone('farm');
     }
   }, [handleCombatEvents, setPlayer, stopCombat, updateSpawns, pushFx, zone, setZone]);
+
+  const doCombatTick = useCallback(() => {
+    const enc = encRef.current;
+    const key = targetRef.current;
+    if (!enc || !key) return;
+    const res = combatTick(playerRef.current, enc, Math.random);
+    applyCombat({ ...res, player: regenMana(res.player, true) }, key);
+  }, [applyCombat]);
+
+  /**
+   * Cast a combat spell at the current target. With `autoTarget` (the one-tap spell bar), an idle
+   * hero first targets the selected monster if it is alive, else the first live monster in the zone.
+   */
+  const castCombatSpell = useCallback((spellId: SpellId, opts: { autoTarget?: boolean } = {}) => {
+    // Validate everything that can reject the cast *before* auto-targeting: a rejected cast must
+    // never cancel gathering/cooking or start a fight with a new monster.
+    const now = performance.now();
+    if (now < nextSpell.current) return toast('Spells are cooling down.');
+    if (!canCastSpell(playerRef.current, spellId)) return toast('You need more mana or a higher Magic level.', 'bad');
+    if (approachRef.current) return toast('Move closer to cast spells!');
+    if (opts.autoTarget && (!encRef.current || !targetRef.current)) {
+      const alive = spawnsRef.current.filter((s) => !s.dead);
+      const pick = alive.find((s) => s.key === targetRef.current) ?? alive[0];
+      if (pick && playerRef.current.hp > 0) target(pick.key);
+    }
+    const enc = encRef.current;
+    const key = targetRef.current;
+    if (!enc || !key) return toast(opts.autoTarget ? 'No monsters to target here.' : 'Target a monster to cast spells!');
+    const result = castEncounterSpell(playerRef.current, enc, spellId, Math.random);
+    if (!result.ok) return toast('You need more mana or a higher Magic level.', 'bad');
+    nextSpell.current = now + SPELL_COOLDOWN_MS;
+    setSpellCooldownUntil(nextSpell.current);
+    const fx = makeFx('text', key, SPELL_MAP[spellId].name);
+    const spellVfx = { id: fx.id, spellId, monsterId: enc.monsterId, targetKey: key, damage: result.damage, hit: result.hit };
+    setSpellVfx(spellVfx);
+    pushFx([{ ...fx, spellVfx }]);
+    applyCombat(result, key);
+  }, [applyCombat, toast, pushFx, target]);
 
   const eat = useCallback(
     (slot: number) => {
@@ -455,10 +544,11 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
 
   // ------------------------------------------------------------ main loop
 
-  const tickFns = useRef({ doCombatTick, doSkillTick, stopCombat });
-  tickFns.current = { doCombatTick, doSkillTick, stopCombat };
+  const tickFns = useRef({ doCombatTick, doSkillTick, stopCombat, setPlayer });
+  tickFns.current = { doCombatTick, doSkillTick, stopCombat, setPlayer };
 
   useEffect(() => {
+    let lastRegen = performance.now();
     const iv = setInterval(() => {
       const now = performance.now();
       // respawns
@@ -480,6 +570,11 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
         }
       }
       const a = activityRef.current;
+      if (encRef.current) lastRegen = now;
+      else if (now - lastRegen >= 2500) {
+        lastRegen = now;
+        tickFns.current.setPlayer(p => regenMana(p, false));
+      }
       if (a.type === 'idle') return;
       const ap = approachRef.current;
       if (ap) {
@@ -515,10 +610,12 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     () => ({
       player, setPlayer, toasts, toast, levelUp, messages, message, fx, pushFx, zone, setZone, spawns, targetKey, target, flee, eat,
       activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate,
+      spawnGateId, travelThroughGate, activeNpcId, openNpc, closeNpc, acceptQuest, turnInQuest, castCombatSpell, spellVfx, spellCooldownUntil,
       tapResource, walkTo, arrive, setSceneActive,
     }),
     [player, setPlayer, toasts, toast, levelUp, messages, message, fx, pushFx, zone, setZone, spawns, targetKey, target, flee, eat,
       activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate,
+      spawnGateId, travelThroughGate, activeNpcId, openNpc, closeNpc, acceptQuest, turnInQuest, castCombatSpell, spellVfx, spellCooldownUntil,
       tapResource, walkTo, arrive, setSceneActive],
   );
 }

@@ -1,3 +1,4 @@
+import type { BoostLevel } from '../engine/boost.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Player } from '../engine/player.ts';
 import { SKILL_NAMES } from '../engine/xp.ts';
@@ -20,8 +21,8 @@ import { usedSlots, INVENTORY_SIZE } from '../engine/inventory.ts';
 const SERVER_SAVE_DEBOUNCE = 2000;
 const SERVER_SAVE_MAX_WAIT = 8000;
 
-export default function Game({ session, initial, boosted = false, boostEligible = false, serverSync, settings, onSettings, onLogout }: {
-  session: Session; initial: Player; boosted?: boolean; boostEligible?: boolean; serverSync?: ServerSync;
+export default function Game({ session, initial, boosted = false, boostLevel = false, serverSync, settings, onSettings, onLogout }: {
+  session: Session; initial: Player; boosted?: boolean; boostLevel?: BoostLevel; serverSync?: ServerSync;
   settings: Settings; onSettings: (s: Settings) => void; onLogout: () => void;
 }) {
   const [tab, setTab] = useState<TabId>('world');
@@ -50,7 +51,7 @@ export default function Game({ session, initial, boosted = false, boostEligible 
     if (session.mode !== 'server') return;
     const uploader = createServerUploader({
       sync: serverSync,
-      boostEligible,
+      boostLevel,
       getSave: () => api.getSave(session.serverUrl, session.token),
       putSave: (p, opts) => api.putSave(session.serverUrl, session.token, p, opts),
       latest: () => latest.current,
@@ -58,7 +59,7 @@ export default function Game({ session, initial, boosted = false, boostEligible 
         latest.current = p;
         gameRef.current?.setPlayer(p); // → onChange: backs it up and marks it dirty for upload
         if (adopted) gameRef.current?.toast('Loaded your saved progress from the server.', 'good');
-        if (b) gameRef.current?.toast('Level 20 boost applied — all skills are now at least level 20!', 'good');
+        if (b) gameRef.current?.toast(`Level ${boostLevel} boost applied!`, 'good');
       },
     });
     uploaderRef.current = uploader;
@@ -113,7 +114,7 @@ export default function Game({ session, initial, boosted = false, boostEligible 
   useEffect(() => {
     if (!boosted || announced.current) return;
     announced.current = true;
-    game.toast('Level 20 boost applied — all skills are now at least level 20!', 'good');
+    game.toast(`Level ${boostLevel} boost applied!`, 'good');
   }, [boosted, game]);
 
   // Flush saves when the app is backgrounded / closed (iOS kills tabs aggressively).
@@ -160,7 +161,7 @@ export default function Game({ session, initial, boosted = false, boostEligible 
       />
 
       <main className="flex-1 w-full max-w-2xl mx-auto px-2 pt-2 pb-[calc(72px+env(safe-area-inset-bottom))] pl-safe pr-safe">
-        {tab === 'world' && <CombatTab game={game} use3D={settings.use3D} onWebGLFail={webglFail} />}
+        {tab === 'world' && <CombatTab game={game} use3D={settings.use3D} onWebGLFail={webglFail} onNavigate={setTab} />}
         {tab === 'skills' && <SkillsTab game={game} session={session} />}
         {tab === 'bag' && <BagBankTab game={game} />}
         {tab === 'gear' && <GearShopTab game={game} />}

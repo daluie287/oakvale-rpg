@@ -41,6 +41,17 @@ Controls (v2 free tap-to-walk):
   above the bottom tab bar: **Equip** (disabled with the level it needs), Eat, Deposit 1 / All, Drop, Withdraw 1 / 5 / All,
   Sell 1 / All. Close it with ✕, by tapping the item again, or by tapping elsewhere. Pickaxes have no equip slot — the best
   one you own is used automatically when mining. Tap a worn item on Gear & Shop to unequip it.
+- **Tap a stone archway gate** at the east / west edge (or its floating `→ Goblin Woods` label), or simply walk into it,
+  to travel to the next zone — you arrive at the matching entrance facing inward. The quick-jump zone buttons stay at
+  the top of the World tab.
+- **Tap an NPC** (Elder Rowan, Blacksmith Borin, Banker Maren, Archmage Lyra, Warden Kael) to walk over and open their
+  dialogue sheet: accept / turn in quests, or jump to the shop (Borin) / bank (Maren). A gold **!** floats over NPCs with
+  a new quest, a bright gold **?** when one is ready to turn in, a silver **?** while it is in progress.
+- **Spells** (World tab): one tap casts Arcane Bolt, Fireball, Frost Blast, Lightning Bolt or Arcane Nova at your target —
+  or, if you're idle, at the selected / first monster in the zone. Each shows its Mana cost and Magic level lock, with a
+  shared 1.4 s cooldown sweep. The blue Mana bar sits under HP in the top bar and in the World tab.
+- The **quest tracker** above the viewport shows your active quest's progress (or `Quests (X/9 QP)`); tap it for the
+  Quest Journal.
 - Toggle **3D/2D** in the top bar — 2D mode (also used automatically if WebGL is unavailable) shows the same monsters,
   trees, rocks and fishing spots as tappable cards.
 
@@ -50,7 +61,9 @@ New adventurers start with **500 GP** — enough for a Bronze (120 gp) or Iron (
 
 | Feature | Details |
 | --- | --- |
-| Skills | Attack, Strength, Defence, Hitpoints (starts at 10), Woodcutting, Fishing, Cooking, **Mining** — classic exponential XP curve, ~3× faster |
+| Skills | Attack, Strength, Defence, Hitpoints (starts at 10), Woodcutting, Fishing, Cooking, Mining, **Magic** — classic exponential XP curve, ~3× faster |
+| Magic | Mana (10 + 2 × Magic level + staff bonus) regenerates over time. Spells: Arcane Bolt (Lv 1), Fireball (10), Frost Blast (20, chills), Lightning Bolt (30), Arcane Nova (40); each awards Magic + Hitpoints XP. Staves: Apprentice (Magic 1), Elemental (20), Runic (35) add Magic accuracy and Mana |
+| Quests | Oakvale Stew, Borin's Forge, Trial of the Elements, Echoes of the Crypt, Bane of the Lesser Demon — 9 Quest Points total |
 | Mining | Copper (Lv 1, ~15 gp) · Iron (15, ~35 gp) · Coal (30, ~65 gp) · Mithril (45, ~120 gp) · Adamantite (60, ~230 gp) · Runite (75, ~450 gp). Needs a pickaxe: Bronze 1.15× · Iron 1.30× · Steel 1.50× · Mithril 1.75× · Rune 2.10× swing speed. The best pickaxe you own (bag or bank) whose level you meet is used automatically |
 | World | Every zone has a river (water / dark canal / lava) with a plank, stone or basalt bridge, layered swaying trees, metallic ore boulders and rippling fishing spots — all tappable in 3D and 2D |
 | Combat | 1.8 s ticks, accuracy vs defence rolls, Accurate / Aggressive / Defensive styles, red & blue hitsplats, XP drops, auto-eat < 40 %, flee, safe respawn |
@@ -60,6 +73,21 @@ New adventurers start with **500 GP** — enough for a Bronze (120 gp) or Iron (
 | Saves | v1 saves migrate automatically (missing `mining` → 0 XP / Lv 1); the server re-sanitizes stored saves at startup so the leaderboard Total Level includes all 8 skills |
 | Level 20 boost | One-time, on load: the `daluie` account (any case / surrounding spaces), or any account opened with `?boost=20`, gets every skill raised to at least Lv 20 and full HP; GP, items and gear are untouched. Guarded by `flags.boost20` on the save, so it never re-applies (`src/engine/boost.ts`, `src/lib/enterGame.ts`) |
 | Party Quest | 3 stages — Vault Gatekeepers → The War Shaman → King Grimgor. Solo with Sir Alan (tank) & Lyra (healer), or live co-op with up to 4 players via 4-digit room codes |
+
+## Graphics (v3)
+
+- **Spell VFX** (`src/world/spellVfx.ts`): arcane orb with sparks, fireball with fiery burst & rising embers, spinning ice
+  shard with a frost ring and icy tint, a jagged multi-segment lightning strike with a scene flash, and golden-violet
+  Arcane Nova shockwave rings with a starburst. Shared geometries / materials, scale-based fades, ≤ 6 concurrent
+  effects, cleared on zone switch and disposed on unmount; the 2D fallback plays a matching CSS orb / bolt + burst.
+- **Hero gear**: helm, platebody (with chest plate & pauldrons), platelegs (knee guards), shield and sword all take
+  their tier colour with a per-tier metallic sheen — Rune glows bright cyan, Adamant reads dark forest green. A Magic
+  Staff replaces the sword with a sculpted staff and glowing crystal orb, and casting plays a staff-raise animation.
+- **Zone gates**: sculpted stone archways (pillars, lintel & keystone, hanging lantern, portal shimmer, wooden
+  signpost) with floating HTML labels; only the two pillars cast shadows and they are nav blockers.
+- **NPCs**: five sculpted humanoids with distinct outfits & props (sage robe + walking staff, leather apron + hammer &
+  anvil, gold-trimmed vest + bank chest, violet robe + pointed hat + glowing staff, dark steel plate + cloak), idle
+  breathing, turning to face you, floating nameplates and quest markers. They cast no real shadows (blob shadow only).
 
 ## Graphics (v2)
 
@@ -119,9 +147,10 @@ PINs are hashed with salted `scrypt` and compared with `timingSafeEqual`; sessio
 
 ```
 src/engine/      pure, tested game logic (xp, combat, skilling, inventory, economy, pq)
-src/world/       Three.js SceneManager, characters (sculpted rigs + animation), props, zones,
+src/world/       Three.js SceneManager, characters (sculpted rigs + animation), props, zones (incl. gate archways),
+                 npcs (sculpted NPC rigs), spellVfx (3D spell effects),
                  textures (procedural CanvasTextures), navigation (pure tap-to-walk pathing), fx overlay
-src/components/  React UI (HUD, tabs, viewports, login, settings)
+src/components/  React UI (HUD, tabs, viewports, login, settings, NPC dialogue sheet, spell bar, quest journal)
 src/game/        useGameState: wires timers/ticks to the engine
 src/lib/         storage (local accounts, export/import), API client
 server/          Express + SQLite + WebSocket backend

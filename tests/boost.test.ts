@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 import { applyLevelBoost, BOOST_LEVEL, boostRequested, isBoostAccount, maybeBoost, stripBoostParam } from '../src/engine/boost.ts';
-import { addItem } from '../src/engine/inventory.ts';
+import { addItem, MAX_SAFE_QUANTITY } from '../src/engine/inventory.ts';
 import { level, maxHp, newPlayer, sanitizePlayer, type Player } from '../src/engine/player.ts';
 import { SKILLS, xpForLevel } from '../src/engine/xp.ts';
 import { enterGame } from '../src/lib/enterGame.ts';
@@ -25,13 +25,13 @@ describe('Level 20 boost', () => {
     const r = maybeBoost(veteran(name), name);
     expect(r.applied).toBe(true);
     for (const s of SKILLS) expect(level(r.player, s), s).toBeGreaterThanOrEqual(BOOST_LEVEL);
-    expect(r.player.flags?.boost20).toBe(true);
+    expect(r.player.flags?.boost40).toBe(true);
   });
 
-  it('raises all 8 skills to exactly level 20 when lower, never lowers higher skills', () => {
+  it('raises all 9 skills to exactly level 20 when lower, never lowers higher skills', () => {
     const p = veteran();
     const r = applyLevelBoost(p);
-    expect(SKILLS).toHaveLength(8);
+    expect(SKILLS).toHaveLength(9);
     for (const s of SKILLS) {
       if (s === 'mining') {
         expect(r.player.xp.mining).toBe(p.xp.mining);
@@ -69,12 +69,12 @@ describe('Level 20 boost', () => {
 
   it('is idempotent: once applied, later loads change nothing (even after normal levelling)', () => {
     const once = applyLevelBoost(veteran()).player;
-    const twice = maybeBoost(once, 'daluie');
+    const twice = maybeBoost(once, 'other', '?boost=20');
     expect(twice.applied).toBe(false);
     expect(twice.player).toBe(once);
     // Normal play afterwards: lose HP, gain XP — a reload must not refill / touch anything.
     const played = { ...once, hp: 3, xp: { ...once.xp, attack: once.xp.attack + 500 } };
-    const reload = maybeBoost(sanitizePlayer(JSON.parse(JSON.stringify(played)))!, 'daluie');
+    const reload = maybeBoost(sanitizePlayer(JSON.parse(JSON.stringify(played)))!, 'other', '?boost=20');
     expect(reload.applied).toBe(false);
     expect(reload.player.hp).toBe(3);
     expect(reload.player.xp.attack).toBe(played.xp.attack);
@@ -109,7 +109,7 @@ describe('Level 20 boost', () => {
     expect(round.flags?.boost20).toBe(true);
     expect(round.equipment).toEqual(boosted.equipment);
     expect(round.hp).toBe(20);
-    expect(maybeBoost(round, 'daluie').applied).toBe(false);
+    expect(maybeBoost(round, 'other', '?boost=20').applied).toBe(false);
     // Saves without flags (v1/v2 before this change) sanitize to "not boosted"; junk is ignored.
     expect(sanitizePlayer(JSON.parse(JSON.stringify(veteran())))!.flags?.boost20).toBeUndefined();
     expect(sanitizePlayer({ ...veteran(), flags: { boost20: 'yes' } })!.flags?.boost20).toBeUndefined();
@@ -134,10 +134,10 @@ describe('enterGame (boot path)', () => {
     localStorage.setItem('oakvale.accounts.v1', JSON.stringify({ daluie: { display: 'Daluie', salt: 's', hash: 'h', save: veteran('Daluie'), updatedAt: 1 } }));
     const boot = enterGame({ mode: 'local', username: 'Daluie', guest: false }, veteran('Daluie'));
     expect(boot.boosted).toBe(true);
-    expect(level(boot.player, 'attack')).toBe(20);
+    expect(level(boot.player, 'attack')).toBe(40);
     const stored = sanitizePlayer(loadAccounts().daluie.save)!;
-    expect(stored.flags?.boost20).toBe(true);
-    expect(level(stored, 'defence')).toBe(20);
+    expect(stored.flags?.boost40).toBe(true);
+    expect(level(stored, 'defence')).toBe(40);
     expect(stored.gp).toBe(12_345);
     // Next load: no re-apply.
     expect(enterGame({ mode: 'local', username: 'Daluie', guest: false }, stored).boosted).toBe(false);
@@ -146,7 +146,7 @@ describe('enterGame (boot path)', () => {
   it('server mode writes the offline backup (Game then uploads via the save scheduler)', () => {
     const boot = enterGame({ mode: 'server', username: 'daluie', token: 't', serverUrl: '' }, veteran());
     expect(boot.boosted).toBe(true);
-    expect(loadServerBackup('daluie')?.flags?.boost20).toBe(true);
+    expect(loadServerBackup('daluie')?.flags?.boost40).toBe(true);
     expect(boot.player.updatedAt).toBeGreaterThan(veteran().updatedAt);
   });
 
@@ -166,4 +166,47 @@ describe('enterGame (boot path)', () => {
     expect(boot.player).toBe(p);
     expect(localStorage.length).toBe(0);
   });
+});
+
+it('upgrades a prior boost once, banking displaced equipment when full', () => {
+  const p = applyLevelBoost(veteran()).player;
+  p.inventory.fill({ id: 'bread', qty: 1 });
+  p.xp.magic = xpForLevel(60);
+  p.quests.oakvale_stew = { completed: false, counts: [1] };
+  const snapshot = structuredClone(p);
+  const r = maybeBoost(p, 'other', '?boost=40').player;
+  expect(p).toEqual(snapshot);
+  expect(r).toMatchObject({ hp: 40, mana: 130, gp: p.gp, inventory: p.inventory, quests: p.quests,
+    flags: { boost20: true, boost40: true }, bank: { ...p.bank, runic_staff: 1 } });
+  expect(r.xp.magic).toBe(p.xp.magic);
+  for (const id of Object.values(p.equipment)) expect(r.bank[id]).toBe((p.bank[id] ?? 0) + 1);
+  expect(r.equipment).toEqual({ weapon: 'rune_weapon', shield: 'rune_shield', helm: 'rune_helm', legs: 'rune_legs', body: 'rune_body' });
+  expect(maybeBoost(sanitizePlayer(r)!, ' DALUIE ').applied).toBe(false);
+});
+
+it('moves an equipped Runic Staff into the bag exactly once', () => {
+  const p = veteran();
+  p.equipment.weapon = 'runic_staff';
+  const r = maybeBoost(p, 'daluie').player;
+  expect(r.inventory.filter(s => s?.id === 'runic_staff')).toHaveLength(1);
+  expect(r.bank.runic_staff).toBeUndefined();
+});
+
+it('keeps an existing Rune piece and banked staff without granting duplicates', () => {
+  const p = veteran();
+  p.bank.runic_staff = 1;
+  p.equipment.body = 'rune_body';
+  const r = maybeBoost(p, 'daluie').player;
+  expect(r.inventory.some(s => s?.id === 'rune_body' || s?.id === 'runic_staff')).toBe(false);
+  expect(r.bank).toEqual(p.bank);
+});
+
+it('rolls back the entire boost if displaced gear cannot be stored', () => {
+  const p = veteran();
+  p.inventory.fill({ id: 'bread', qty: 1 });
+  p.bank.bronze_shield = MAX_SAFE_QUANTITY;
+  const r = maybeBoost(p, 'daluie');
+  expect(r.applied).toBe(false);
+  expect(r.player).toBe(p);
+  expect(p.equipment.weapon).toBe('iron_weapon');
 });

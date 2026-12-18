@@ -1,11 +1,16 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import { npcQuestMarker, type NpcMarker } from '../../engine/quests.ts';
+import { getZoneNpcs, type NpcId } from '../../world/navigation.ts';
+import NpcDialogueSheet from '../NpcDialogueSheet.tsx';
+import QuestsModal, { QuestTracker } from '../QuestsModal.tsx';
+import SpellBar, { ManaBar } from '../SpellBar.tsx';
 import { maxHit, playerMelee, STYLE_INFO } from '../../engine/combat.ts';
 import { getItem } from '../../engine/items.ts';
 import { getMonster, ZONES } from '../../engine/monsters.ts';
 import { maxHp, playerCombatLevel, type CombatStyle } from '../../engine/player.ts';
 import { bestPickaxe, GATHER_NODES } from '../../engine/skilling.ts';
 import { SKILL_NAMES } from '../../engine/xp.ts';
-import { gatherAction, gearTints, type GameApi } from '../../game/useGameState.ts';
+import { gatherAction, gearTints, SPELL_COOLDOWN_MS, type GameApi } from '../../game/useGameState.ts';
 import { ItemIcon, MonsterGlyph, UiIcon } from '../Icons.tsx';
 import { Bar, Panel, Toggle } from '../ui.tsx';
 import Viewport from '../Viewport.tsx';
@@ -25,8 +30,20 @@ export function ChatBox({ messages }: { messages: { id: number; text: string; co
   );
 }
 
-export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi; use3D: boolean; onWebGLFail: () => void }) {
+export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
+  game: GameApi; use3D: boolean; onWebGLFail: () => void; onNavigate?: (tab: 'gear' | 'bag') => void;
+}) {
   const { player, spawns, targetKey, zone } = game;
+  const [showQuests, setShowQuests] = useState(false);
+  const npcMarkers = useMemo(() => {
+    const out: Partial<Record<NpcId, NpcMarker>> = {};
+    for (const n of getZoneNpcs(zone)) out[n.npcId] = npcQuestMarker(player, n.npcId);
+    return out;
+  }, [zone, player.quests]); // eslint-disable-line react-hooks/exhaustive-deps
+  const goTo = (tab: 'gear' | 'bag') => {
+    game.closeNpc();
+    onNavigate?.(tab);
+  };
   const pick = bestPickaxe(player);
   const gear = useMemo(() => gearTints(player), [player.equipment, pick?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const entities = useMemo<ViewEntity[]>(
@@ -70,12 +87,18 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
         ))}
       </div>
 
+      <QuestTracker player={player} onOpen={() => setShowQuests(true)} />
+
       {/* World viewport */}
-      <div className="panel overflow-hidden p-0 h-[46vh] min-h-[280px] max-h-[520px]">
+      <div className="world-viewport panel overflow-hidden p-0 h-[46vh] min-h-[280px] max-h-[520px]">
         <Viewport
           use3D={use3D}
           onWebGLFail={onWebGLFail}
           zone={zone}
+          spawnGateId={game.spawnGateId}
+          onGate={game.travelThroughGate}
+          onNpc={game.openNpc}
+          npcMarkers={npcMarkers}
           entities={entities}
           player={{ name: player.name, hp: player.hp, maxHp: mhp, gear }}
           targetKey={targetKey}
@@ -141,8 +164,9 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
       <Panel>
         <div className="flex items-center gap-2 mb-2">
           <UiIcon name="heart" size={16} />
-          <div className="flex-1">
+          <div className="flex-1 flex flex-col gap-1">
             <Bar value={player.hp} max={mhp} height={14} label={`${player.hp} / ${mhp}`} />
+            <ManaBar player={player} height={12} />
           </div>
           {target && (
             <div className="flex-1">
@@ -174,6 +198,14 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
         </div>
       </Panel>
 
+      {/* One-tap spells */}
+      <Panel
+        title="Spells"
+        right={<span className="text-[10px] text-parch-dim">{fighting ? 'tap to cast' : 'tap to cast · auto-targets'}</span>}
+      >
+        <SpellBar player={player} onCast={(id) => game.castCombatSpell(id, { autoTarget: true })} cooldownUntil={game.spellCooldownUntil} cooldownMs={SPELL_COOLDOWN_MS} />
+      </Panel>
+
       {/* Food */}
       <Panel title="Food" right={<span className="text-xs text-parch-dim">tap to eat</span>}>
         {foods.length === 0 ? (
@@ -193,6 +225,20 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
       </Panel>
 
       <ChatBox messages={game.messages} />
+
+      {game.activeNpcId && (
+        <NpcDialogueSheet
+          key={game.activeNpcId}
+          npcId={game.activeNpcId}
+          player={player}
+          onClose={game.closeNpc}
+          onAccept={game.acceptQuest}
+          onTurnIn={game.turnInQuest}
+          onOpenShop={game.activeNpcId === 'borin' ? () => goTo('gear') : undefined}
+          onOpenBank={game.activeNpcId === 'maren' ? () => goTo('bag') : undefined}
+        />
+      )}
+      {showQuests && <QuestsModal player={player} onClose={() => setShowQuests(false)} />}
     </div>
   );
 }

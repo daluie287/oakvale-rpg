@@ -1,3 +1,14 @@
+import type { SpellId } from '../engine/magic.ts';
+
+export interface SpellVfx {
+  id: number;
+  spellId: SpellId;
+  monsterId: string;
+  targetKey: string;
+  damage: number;
+  hit: boolean;
+}
+
 /** Floating combat text (hitsplats, XP drops, heals) as a lightweight DOM overlay. */
 /** `loot` = small floating item text; `node` = a resource node reacts (tree shake / rock sparks / splash). */
 export type FxKind = 'hit' | 'miss' | 'heal' | 'xp' | 'text' | 'loot' | 'swing' | 'hurt' | 'death' | 'revive' | 'node';
@@ -7,6 +18,7 @@ export interface FxEvent {
   kind: FxKind;
   anchor: string;
   text?: string;
+  spellVfx?: SpellVfx;
 }
 
 let nextId = 1;

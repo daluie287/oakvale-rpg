@@ -9,8 +9,12 @@ import { getMonster } from '../engine/monsters.ts';
 import type { TierId } from '../engine/items.ts';
 import { basic, disposeCaches } from './builders.ts';
 import { animateRig, buildAdventurer, buildMonster, showTool, type GearTints, type Rig, type ToolKind } from './characters.ts';
+import type { SpellId } from '../engine/magic.ts';
+import { buildNpc, isNpcKey, type NpcVisual } from './npcs.ts';
+import { SpellVfxSystem } from './spellVfx.ts';
 import {
-  ALLY_SLOTS, BOSS_SLOT, MONSTER_SLOTS, PLAYER_HOME, clampToWalkable, findPath, navFor, resourcesFor, surfaceY, type NavMap, type Vec2,
+  getZoneGates, getZoneNpcs, npcTalkPoint, type NpcId,
+  findTriggeredGate, getGateSpawnPoint, ALLY_SLOTS, BOSS_SLOT, MONSTER_SLOTS, PLAYER_HOME, clampToWalkable, findPath, navFor, resourcesFor, surfaceY, type NavMap, type Vec2,
 } from './navigation.ts';
 import type { NodeVisual } from './props.ts';
 import { disposeTextures, glowTexture } from './textures.ts';
@@ -51,13 +55,26 @@ interface Actor {
   idlePhase: number;
   lookAt: string | null;
   sig: string;
+  /** <0 none; else seconds into a staff-raise spell cast. */
+  castT: number;
 }
+
+/** Seconds a staff-raise cast animation lasts. */
+const CAST_DURATION = 0.55;
+/** After spawning at a gate, the hero can't trigger a gate for this long (never bounces back). */
+export const GATE_SPAWN_COOLDOWN = 1.2;
+const gateKey = (id: string) => `gate:${id}`;
+const isGateKey = (key: string) => key.startsWith('gate:');
 
 const TOOL_FOR: Record<SceneActivity['action'], ToolKind> = { chop: 'axe', mine: 'pickaxe', fish: 'rod' };
 const WALK_SPEED = PLAYER_WALK_SPEED;
 const SHADOW_HALF = 12;
 
 export interface SceneOptions {
+  /** The hero walked into (or tapped and reached) a zone gate. */
+  onGate?: (id: string) => void;
+  /** The hero walked up to a tapped NPC. */
+  onNpc?: (id: NpcId) => void;
   /** Tapped a monster. */
   onPick?: (key: string) => void;
   /** Tapped a tree / ore rock / fishing spot. */
@@ -108,6 +125,15 @@ export class SceneManager {
   private raycaster = new THREE.Raycaster();
   private gear: GearTints = {};
   private tmpV = new THREE.Vector3();
+  private vfx: SpellVfxSystem | null = null;
+  private npcs: NpcVisual[] = [];
+  private npcGroup = new THREE.Group();
+  private blobGeo: THREE.BufferGeometry | null = null;
+  private blobMat: THREE.Material | null = null;
+  /** Seconds left before a gate can trigger (spawn cooldown). */
+  private gateCooldown = 0;
+  /** A gate already fired in this zone (waiting for the zone switch). */
+  private gateFired = false;
 
   private inputBound = false;
 
@@ -157,7 +183,10 @@ export class SceneManager {
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.035;
     this.sun.shadow.radius = 3;
-    this.scene.add(this.hemi, this.sun, this.sun.target, this.actorGroup);
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.actorGroup, this.npcGroup);
+    this.vfx = new SpellVfxSystem(this.scene);
+    this.blobGeo = new THREE.CircleGeometry(0.42, 20).rotateX(-Math.PI / 2);
+    this.blobMat = new THREE.MeshBasicMaterial({ color: '#000', transparent: true, opacity: 0.28, depthWrite: false });
 
     const ringGeo = new THREE.RingGeometry(0.75, 0.95, 32).rotateX(-Math.PI / 2);
     this.ring = new THREE.Mesh(ringGeo, basic('#ffd34a', 0.9));
@@ -187,9 +216,10 @@ export class SceneManager {
 
   // -------------------------------------------------------------- public API
 
-  setZone(zone: SceneZone) {
+  setZone(zone: SceneZone, entrance?: string | null) {
     if (zone === this.zone) return;
     this.zone = zone;
+    const spawn = (entrance && getGateSpawnPoint(zone, entrance)) || PLAYER_HOME;
     this.nav = navFor(zone);
     if (this.env) this.disposeEnv(this.env);
     this.env = buildZone(zone);
@@ -201,14 +231,21 @@ export class SceneManager {
     this.hemi.intensity = this.env.hemi[2];
     this.sun.color.set(this.env.sun[0]);
     this.sun.intensity = this.env.sun[1];
+    this.vfx?.clear();
+    this.buildNpcs(zone);
+    this.gateFired = false;
+    this.gateCooldown = entrance ? GATE_SPAWN_COOLDOWN : 0.4;
+    const gate = entrance ? getZoneGates(zone).find((g) => g.id === entrance) : undefined;
     const player = this.actors.get(PLAYER_KEY);
     if (player) {
-      player.pos.set(PLAYER_HOME.x, 0, PLAYER_HOME.z);
+      player.pos.set(spawn.x, 0, spawn.z);
       player.path = [];
+      // Face inward, away from the gate we came through.
+      if (gate) player.facing = gate.side === 'east' ? -Math.PI / 2 : Math.PI / 2;
     }
     this.goal = null;
     this.actionActive = false;
-    this.focus.set(PLAYER_HOME.x, 0, PLAYER_HOME.z - 1);
+    this.focus.set(spawn.x, 0, spawn.z - 1);
     this.applyActivity(true);
   }
 
@@ -268,7 +305,8 @@ export class SceneManager {
   /** Attack swing (and a lunge) for the given actor. */
   playAttack(key: string) {
     const a = this.actors.get(key);
-    if (a && a.deadT < 0) a.attackT = 0;
+    // A staff cast already animates the hero's strike.
+    if (a && a.deadT < 0 && a.castT < 0) a.attackT = 0;
   }
 
   playHurt(key: string) {
@@ -279,6 +317,37 @@ export class SceneManager {
   playDeath(key: string) {
     const a = this.actors.get(key);
     if (a && a.deadT < 0) a.deadT = 0;
+  }
+
+  /**
+   * Cast VFX: the hero raises the staff and `spellId` flies (or strikes) onto `targetKey`.
+   * Missing target (e.g. it just died and vanished) → the spell flies straight ahead.
+   */
+  playSpell(spellId: SpellId, targetKey: string | null) {
+    const p = this.actors.get(PLAYER_KEY);
+    if (!p || !this.vfx) return;
+    const t = targetKey ? this.actors.get(targetKey) : undefined;
+    if (t) {
+      const dx = t.pos.x - p.pos.x;
+      const dz = t.pos.z - p.pos.z;
+      if (Math.hypot(dx, dz) > 1e-3) p.facing = Math.atan2(dx, dz);
+    }
+    if (p.deadT < 0) {
+      p.castT = 0;
+      p.attackT = -1;
+    }
+    const fwdX = Math.sin(p.facing);
+    const fwdZ = Math.cos(p.facing);
+    const from = new THREE.Vector3(p.pos.x + fwdX * 0.45 + fwdZ * 0.2, p.pos.y + 1.75, p.pos.z + fwdZ * 0.45 - fwdX * 0.2);
+    const to = t
+      ? new THREE.Vector3(t.pos.x, t.pos.y + t.rig.height * t.scale * 0.5, t.pos.z)
+      : new THREE.Vector3(p.pos.x + fwdX * 4, p.pos.y + 0.9, p.pos.z + fwdZ * 4);
+    this.vfx.play(spellId, from, to, t ? t.pos.y : p.pos.y);
+  }
+
+  /** Running spell effects (tests). */
+  get spellEffects() {
+    return this.vfx?.activeCount ?? 0;
   }
 
   /** A resource node reacts to a successful (or attempted) action. */
@@ -304,8 +373,14 @@ export class SceneManager {
   /** Screen position (CSS px within container) above an actor's head (or a resource node). */
   project(key: string, out: { x: number; y: number; visible: boolean }, heightFrac = 1.05) {
     const a = this.actors.get(key);
+    const npc = !a && isNpcKey(key) ? this.npcs.find((n) => n.key === key) : undefined;
+    const gate = !a && isGateKey(key) ? this.env?.gates.find((g) => gateKey(g.id) === key) : undefined;
     if (a) {
       this.tmpV.set(a.pos.x, a.pos.y + a.rig.height * a.scale * heightFrac, a.pos.z);
+    } else if (npc) {
+      this.tmpV.set(npc.root.position.x, npc.rig.height * heightFrac, npc.root.position.z);
+    } else if (gate) {
+      this.tmpV.set(gate.root.position.x, gate.labelY * Math.min(1, heightFrac), gate.root.position.z);
     } else {
       const n = this.env?.nodes.find((x) => x.key === key);
       if (!n) {
@@ -339,6 +414,11 @@ export class SceneManager {
     if (this.inputBound) this.unbindInput();
     if (this.env) this.disposeEnv(this.env);
     this.env = null;
+    this.vfx?.dispose();
+    this.vfx = null;
+    this.clearNpcs();
+    this.blobGeo?.dispose();
+    this.blobMat?.dispose();
     // These may be undefined if construction failed half-way.
     this.ring?.geometry.dispose();
     this.clickRing?.geometry.dispose();
@@ -359,6 +439,27 @@ export class SceneManager {
   }
 
   // -------------------------------------------------------------- internals
+
+  private clearNpcs() {
+    for (const n of this.npcs) this.npcGroup.remove(n.root);
+    this.npcs = [];
+  }
+
+  /** Sculpted NPCs for the zone (shared cached geometry; no shadow casters). */
+  private buildNpcs(zone: SceneZone) {
+    this.clearNpcs();
+    if (!this.blobGeo || !this.blobMat) return;
+    for (const npc of getZoneNpcs(zone)) {
+      const v = buildNpc(npc, this.blobMat, this.blobGeo);
+      this.npcGroup.add(v.root);
+      this.npcs.push(v);
+    }
+  }
+
+  /** NPCs this zone (tests / overlays). */
+  get npcKeys() {
+    return this.npcs.map((n) => n.key);
+  }
 
   private disposeEnv(env: ZoneEnv) {
     this.scene.remove(env.group);
@@ -394,7 +495,7 @@ export class SceneManager {
     const home = new THREE.Vector3(slot[0], 0, slot[1]);
     const a: Actor = {
       key, rig, scale, home, pos: home.clone(), path: [{ x: slot[0], z: slot[1] }], facing: e?.kind === 'monster' ? 0 : Math.PI,
-      attackT: -1, hurtT: -1, deadT: e?.dead ? 99 : -1, walkPhase: 0, idlePhase: Math.random() * 6, lookAt: null, sig: '',
+      attackT: -1, hurtT: -1, deadT: e?.dead ? 99 : -1, walkPhase: 0, idlePhase: Math.random() * 6, lookAt: null, sig: '', castT: -1,
     };
     this.tagRig(rig, key);
     rig.root.position.copy(a.pos);
@@ -490,7 +591,7 @@ export class SceneManager {
           const reach = 0.9 + target.rig.radius * target.scale;
           this.walkPlayer({ x: target.home.x + dir.x * reach, z: target.home.z + dir.z * reach }, target.key);
         }
-      } else if (this.goal?.key && !this.goal.key.startsWith('res:')) {
+      } else if (this.goal?.key && !this.goal.key.startsWith('res:') && !isNpcKey(this.goal.key) && !isGateKey(this.goal.key)) {
         // Target gone (Flee / Stop / dead): stop where we are (free roaming — no snapping back home).
         this.cancelGoal();
       }
@@ -544,7 +645,11 @@ export class SceneManager {
     this.elapsed += dt;
     const t = this.elapsed;
     if (this.env) animateZone(this.env, t, dt);
+    if (this.gateCooldown > 0) this.gateCooldown = Math.max(0, this.gateCooldown - dt);
     for (const a of this.actors.values()) this.animateActor(a, dt, t);
+    this.animateNpcs(dt, t);
+    const flash = this.vfx ? this.vfx.update(dt) : 0;
+    if (this.env) this.hemi.intensity = this.env.hemi[2] + flash;
 
     // target ring: monster target, else the node being worked
     const target = this.targetKey ? this.actors.get(this.targetKey) : undefined;
@@ -649,7 +754,11 @@ export class SceneManager {
       // Arrived: report once, then start the gathering animation if applicable.
       const key = this.goal.key;
       this.goal = null;
-      if (key) {
+      if (key && isNpcKey(key)) {
+        this.opts.onNpc?.(key.slice(4) as NpcId);
+      } else if (key && isGateKey(key)) {
+        this.fireGate(key.slice(5));
+      } else if (key) {
         if (this.activity && key === this.activity.spot) {
           this.actionActive = true;
           this.actionT = 0;
@@ -657,6 +766,11 @@ export class SceneManager {
         }
         this.opts.onArrive?.(key);
       }
+    }
+    // Walk-into trigger: stepping inside a gate's trigger radius travels (after the spawn cooldown).
+    if (isPlayer && this.zone && this.gateCooldown <= 0 && !this.gateFired) {
+      const gate = findTriggeredGate(this.zone, a.pos);
+      if (gate) this.fireGate(gate.id);
     }
 
     if (!moving) {
@@ -688,9 +802,16 @@ export class SceneManager {
         lunge = Math.sin(p * Math.PI) * 0.35;
       }
     }
+    let cast = -1;
+    if (a.castT >= 0) {
+      a.castT += dt;
+      if (a.castT >= CAST_DURATION) a.castT = -1;
+      else cast = a.castT / CAST_DURATION;
+    }
     const acting = isPlayer && this.actionActive && !!this.activity && !moving;
     if (acting) this.actionT += dt;
     animateRig(rig, {
+      cast,
       t,
       dt,
       moving,
@@ -720,6 +841,32 @@ export class SceneManager {
     const fwdX = Math.sin(a.facing);
     const fwdZ = Math.cos(a.facing);
     rig.root.position.set(a.pos.x + fwdX * (lunge + knock), a.pos.y, a.pos.z + fwdZ * (lunge + knock));
+  }
+
+  private fireGate(id: string) {
+    if (this.gateFired) return;
+    this.gateFired = true;
+    this.goal = null;
+    const p = this.actors.get(PLAYER_KEY);
+    if (p) p.path = [];
+    this.opts.onGate?.(id);
+  }
+
+  /** Idle breathing; NPCs turn their head / body towards the hero when it comes close. */
+  private animateNpcs(dt: number, t: number) {
+    const p = this.actors.get(PLAYER_KEY);
+    for (const n of this.npcs) {
+      n.idlePhase += dt;
+      let want = 0;
+      if (p) {
+        const dx = p.pos.x - n.root.position.x;
+        const dz = p.pos.z - n.root.position.z;
+        if (Math.hypot(dx, dz) < 4.5) want = Math.atan2(dx, dz);
+      }
+      n.facing = lerpAngle(n.facing, want, Math.min(1, dt * 3));
+      n.rig.root.rotation.y = n.facing;
+      animateRig(n.rig, { t, dt, moving: false, walkPhase: 0, idlePhase: n.idlePhase, attack: -1, action: 'none', actionPhase: 0 });
+    }
   }
 
   // -------------------------------------------------------------- input
@@ -796,6 +943,18 @@ export class SceneManager {
     const monsterKey: string | undefined = hits[0]?.object.userData.key;
     if (monsterKey) return this.opts.onPick?.(monsterKey);
 
+    if (this.npcs.length) {
+      const npcHit: string | undefined = this.raycaster.intersectObjects(this.npcs.map((n) => n.root), true)[0]?.object.userData.key;
+      if (npcHit) return this.tapNpc(npcHit);
+    }
+    const gates = this.env?.gates ?? [];
+    if (gates.length && this.opts.onGate) {
+      const gh = this.raycaster.intersectObjects(gates.map((g) => g.root), true)[0];
+      let o: THREE.Object3D | null = gh?.object ?? null;
+      while (o && !o.userData.gateId) o = o.parent;
+      if (o) return this.tapGate(o.userData.gateId as string);
+    }
+
     const nodes = this.env?.nodes ?? [];
     if (this.opts.onResource && nodes.length) {
       const nh = this.raycaster.intersectObjects(nodes.map((n) => n.root), true);
@@ -816,6 +975,16 @@ export class SceneManager {
       }
     }
     if (key) return this.opts.onPick?.(key);
+    best = 44;
+    for (const n of this.npcs) {
+      this.project(n.key, tmp, 0.55);
+      const d = Math.hypot(tmp.x - sx, tmp.y - sy);
+      if (tmp.visible && d < best) {
+        best = d;
+        key = n.key;
+      }
+    }
+    if (key) return this.tapNpc(key);
     if (this.opts.onResource) {
       best = 40;
       for (const n of nodes) {
@@ -851,6 +1020,41 @@ export class SceneManager {
     this.clickRing.position.set(dest.x, y, dest.z);
     this.clickDot.position.set(dest.x, y + 0.1, dest.z);
     this.opts.onGround(dest.x, dest.z);
+  }
+
+  /** Yellow click-ring feedback at a destination. */
+  private showClick(dest: Vec2) {
+    this.clickT = 0;
+    this.clickRing.visible = true;
+    this.clickDot.visible = true;
+    const y = surfaceY(this.nav, dest) + 0.05;
+    this.clickRing.position.set(dest.x, y, dest.z);
+    this.clickDot.position.set(dest.x, y + 0.1, dest.z);
+  }
+
+  /** Tapped an NPC: drop the current activity, walk up to it, then report onNpc on arrival. */
+  tapNpc(key: string) {
+    const npc = this.npcs.find((n) => n.key === key);
+    const p = this.actors.get(PLAYER_KEY);
+    if (!npc || !p) return;
+    const dest = clampToWalkable(this.nav, npcTalkPoint(npc.npc, { x: p.pos.x, z: p.pos.z }));
+    this.opts.onGround?.(dest.x, dest.z);
+    this.walkPlayer(dest, key);
+    this.actionActive = false;
+    this.syncTool();
+    this.showClick(dest);
+  }
+
+  /** Tapped a gate archway: walk into it; the trigger (or arrival) travels through. */
+  tapGate(id: string) {
+    const gate = this.env?.gates.find((g) => g.id === id);
+    if (!gate) return;
+    const dest = clampToWalkable(this.nav, gate.gate.pos);
+    this.opts.onGround?.(dest.x, dest.z);
+    this.walkPlayer(dest, gateKey(id));
+    this.actionActive = false;
+    this.syncTool();
+    this.showClick(dest);
   }
 }
 

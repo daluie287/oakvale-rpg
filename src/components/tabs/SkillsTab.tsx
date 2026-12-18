@@ -15,6 +15,7 @@ import { Bar, Panel } from '../ui.tsx';
 import { ChatBox } from './CombatTab.tsx';
 
 const SKILL_COLORS: Record<SkillId, string> = {
+  magic: '#7c6cf0',
   attack: '#b83227', strength: '#3b8a3e', defence: '#2968b8', hitpoints: '#c84a6a', woodcutting: '#7a5a32', fishing: '#4a8ac8', cooking: '#c86a2a', mining: '#8a8a9a',
 };
 

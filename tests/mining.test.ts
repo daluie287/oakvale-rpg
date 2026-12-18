@@ -47,7 +47,7 @@ describe('500 GP starter gold', () => {
 
 describe('Mining skill', () => {
   it('is the 8th skill with names', () => {
-    expect(SKILLS).toHaveLength(8);
+    expect(SKILLS).toHaveLength(9);
     expect(SKILLS[7]).toBe('mining');
     expect(SKILL_NAMES.mining).toBe('Mining');
     expect(SKILL_SHORT.mining).toBeTruthy();
@@ -62,10 +62,10 @@ describe('Mining skill', () => {
 
   it('counts toward total level and total xp', () => {
     const p = newPlayer('T');
-    // 7 skills at level 1 + Hitpoints 10
-    expect(totalLevel(p)).toBe(17);
+    // 8 skills at level 1 + Hitpoints 10
+    expect(totalLevel(p)).toBe(18);
     const m = { ...p, xp: { ...p.xp, mining: xpForLevel(30) } };
-    expect(totalLevel(m)).toBe(17 + 29);
+    expect(totalLevel(m)).toBe(18 + 29);
     expect(totalXp(m)).toBe(totalXp(p) + xpForLevel(30));
   });
 });
@@ -251,7 +251,7 @@ describe('v1 -> v2 save migration', () => {
   it('initialises a missing mining skill to 0 xp (level 1) without losing progress', () => {
     const s = sanitizePlayer(v1Save())!;
     expect(s).not.toBeNull();
-    expect(s.version).toBe(2);
+    expect(s.version).toBe(3);
     expect(s.xp.mining).toBe(0);
     expect(levelForXp(s.xp.mining)).toBe(1);
     expect(s.xp.attack).toBe(xpForLevel(40));

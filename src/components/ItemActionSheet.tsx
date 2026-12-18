@@ -11,16 +11,15 @@ import { ItemIcon, UiIcon } from './Icons.tsx';
 export const SHEET_ANCHOR = { 'data-sheet-anchor': '' } as const;
 
 /**
- * Bottom sheet with the actions for the selected item. It is `position: fixed` just above the bottom
- * tab bar (safe-area aware), so its buttons are always on screen on phones, whatever the scroll
+ * Mobile-safe bottom sheet shared by the item and NPC sheets. It is `position: fixed` just above the
+ * bottom tab bar (safe-area aware), so its buttons are always on screen on phones, whatever the scroll
  * position. A spacer of the same height is left in the page flow so nothing becomes unreachable
  * underneath it. Rendered into <body> so no ancestor transform can break `position: fixed`.
- * Closes via the X, Escape, or a tap outside the sheet and its anchor grid.
+ * Closes via the X, Escape, or a tap outside the sheet and its anchor (`[data-sheet-anchor]`).
  */
-export function ItemActionSheet({ id, qty, subtitle, onClose, children }: {
-  id: string; qty?: number; subtitle?: ReactNode; onClose: () => void; children: ReactNode;
+export function BottomSheet({ label, testId, header, onClose, children }: {
+  label: string; testId: string; header: ReactNode; onClose: () => void; children: ReactNode;
 }) {
-  const def = getItem(id);
   const ref = useRef<HTMLDivElement>(null);
   const [h, setH] = useState(0);
   const closeRef = useRef(onClose);
@@ -37,9 +36,9 @@ export function ItemActionSheet({ id, qty, subtitle, onClose, children }: {
     return () => ro.disconnect();
   }, []);
 
-  // Focus: move it into the sheet on open; give it back to the originating slot on close — but only
+  // Focus: move it into the sheet on open; give it back to the originating control on close — but only
   // if it is still in the sheet (or was lost with it), never stealing it from e.g. the search box.
-  // preventScroll so iOS never jumps the page to the fixed sheet or back to the slot.
+  // preventScroll so iOS never jumps the page to the fixed sheet or back to the opener.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -75,26 +74,19 @@ export function ItemActionSheet({ id, qty, subtitle, onClose, children }: {
 
   return (
     <>
-      <div aria-hidden style={{ height: h }} data-testid="item-sheet-spacer" />
+      <div aria-hidden style={{ height: h }} data-testid={`${testId}-spacer`} />
       {createPortal(
         <div
           ref={ref}
           role="dialog"
           tabIndex={-1}
-          aria-label={`${def.name} actions`}
-          data-testid="item-sheet"
+          aria-label={label}
+          data-testid={testId}
           className="item-sheet fixed inset-x-0 z-[35] pl-safe pr-safe pointer-events-none outline-none"
         >
           <div className="panel max-w-2xl mx-auto p-2.5 pointer-events-auto overflow-y-auto scroll-thin max-h-[inherit] shadow-[0_-6px_18px_rgba(0,0,0,0.55)]">
             <div className="flex items-start gap-2 mb-1.5">
-              <ItemIcon id={def.id} size={36} />
-              <div className="flex-1 min-w-0">
-                <div className="text-sm leading-tight">
-                  <span className="text-gold font-bold">{def.name}</span>
-                  {qty !== undefined && qty > 1 && <span className="text-parch-dim"> ×{fmtNum(qty)}</span>}
-                </div>
-                {subtitle && <div className="text-[11px] text-parch-dim leading-tight mt-0.5">{subtitle}</div>}
-              </div>
+              <div className="flex-1 min-w-0 flex items-start gap-2">{header}</div>
               <button className="w-11 h-11 -m-1 shrink-0 flex items-center justify-center text-parch-dim" onClick={onClose} aria-label="Close">
                 <UiIcon name="close" />
               </button>
@@ -108,6 +100,34 @@ export function ItemActionSheet({ id, qty, subtitle, onClose, children }: {
   );
 }
 
+/** Bottom sheet with the actions for the selected item (see BottomSheet). */
+export function ItemActionSheet({ id, qty, subtitle, onClose, children }: {
+  id: string; qty?: number; subtitle?: ReactNode; onClose: () => void; children: ReactNode;
+}) {
+  const def = getItem(id);
+  return (
+    <BottomSheet
+      label={`${def.name} actions`}
+      testId="item-sheet"
+      onClose={onClose}
+      header={
+        <>
+          <ItemIcon id={def.id} size={36} />
+          <div className="flex-1 min-w-0">
+            <div className="text-sm leading-tight">
+              <span className="text-gold font-bold">{def.name}</span>
+              {qty !== undefined && qty > 1 && <span className="text-parch-dim"> ×{fmtNum(qty)}</span>}
+            </div>
+            {subtitle && <div className="text-[11px] text-parch-dim leading-tight mt-0.5">{subtitle}</div>}
+          </div>
+        </>
+      }
+    >
+      {children}
+    </BottomSheet>
+  );
+}
+
 /** Bonuses, level requirement and tool notes for an item, shown in the sheet. */
 export function ItemDetails({ id, player }: { id: string; player: Player }) {
   const def = getItem(id);
@@ -117,6 +137,11 @@ export function ItemDetails({ id, player }: { id: string; player: Player }) {
       {def.bonuses && (
         <span>
           Atk +{def.bonuses.att} · Str +{def.bonuses.str} · Def +{def.bonuses.def}
+        </span>
+      )}
+      {(def.magicBonus || def.manaBonus) && (
+        <span className="text-[#a9b8ff]" data-testid="magic-note">
+          Magic +{def.magicBonus ?? 0} · Mana +{def.manaBonus ?? 0}
         </span>
       )}
       {def.heal && <span>Heals {def.heal}</span>}

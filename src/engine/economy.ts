@@ -1,6 +1,6 @@
 import { addItem, capacityFor, countItem, freeSlots, MAX_SAFE_QUANTITY, removeAt, removeItem, safeAdd } from './inventory.ts';
 import { getItem, isItem, sellPrice, type EquipSlot } from './items.ts';
-import { level, MAX_GP, type Player } from './player.ts';
+import { level, maxMana, MAX_GP, type Player } from './player.ts';
 import type { SkillId } from './xp.ts';
 
 export interface ActionResult {
@@ -117,6 +117,11 @@ export function canEquip(p: Player, id: string): { ok: boolean; reason?: string 
   return { ok: true };
 }
 
+function withEquipment(p: Player, equipment: Player['equipment']): Player {
+  const next = { ...p, equipment };
+  return { ...next, mana: Math.min(next.mana, maxMana(next)) };
+}
+
 export function equip(p: Player, slot: number): ActionResult {
   const s = p.inventory[slot];
   if (!s) return fail(p, 'Nothing there.');
@@ -127,7 +132,7 @@ export function equip(p: Player, slot: number): ActionResult {
   const old = p.equipment[def.slot];
   inv[slot] = old ? { id: old, qty: 1 } : null;
   return {
-    player: { ...p, inventory: inv, equipment: { ...p.equipment, [def.slot]: s.id } },
+    player: withEquipment({ ...p, inventory: inv }, { ...p.equipment, [def.slot]: s.id }),
     ok: true,
     message: `You equip the ${def.name}.`,
   };
@@ -140,7 +145,7 @@ export function unequip(p: Player, slot: EquipSlot): ActionResult {
   const res = addItem(p.inventory, id, 1);
   const equipment = { ...p.equipment };
   delete equipment[slot];
-  return { player: { ...p, inventory: res.inv, equipment }, ok: true, message: `You remove the ${getItem(id).name}.` };
+  return { player: withEquipment({ ...p, inventory: res.inv }, equipment), ok: true, message: `You remove the ${getItem(id).name}.` };
 }
 
 // ---------------------------------------------------------------- Shop
@@ -156,6 +161,9 @@ export const SHOP_STOCK: ShopEntry[] = [
   'iron_weapon', 'iron_shield', 'iron_helm', 'iron_body', 'iron_legs',
   'steel_weapon', 'steel_shield', 'steel_helm', 'steel_body', 'steel_legs',
   'mithril_weapon', 'mithril_shield', 'mithril_helm',
+  'adamant_weapon', 'adamant_shield', 'adamant_helm', 'adamant_body', 'adamant_legs',
+  'rune_weapon', 'rune_shield', 'rune_helm', 'rune_body', 'rune_legs',
+  'apprentice_staff', 'elemental_staff', 'runic_staff',
   'bronze_pickaxe', 'iron_pickaxe', 'steel_pickaxe', 'mithril_pickaxe', 'rune_pickaxe',
 ].map((id) => ({ id, price: getItem(id).value }));
 
@@ -227,4 +235,12 @@ export function grantPQLoot(p: Player, loot: { gp: number; items: { id: string; 
   }
   const next = addGp({ ...p, inventory: inv, bank }, loot.gp);
   return { ...next, stats: { ...next.stats, pqClears: Math.min(MAX_SAFE_QUANTITY, next.stats.pqClears + 1) } };
+}
+
+/** Return null so the caller can roll back if both storage destinations are full. */
+export function storeItem(p: Player, id: string): Player | null {
+  const bag = addItem(p.inventory, id, 1);
+  if (bag.added) return { ...p, inventory: bag.inv };
+  const result = addToBank(p.bank, id, 1);
+  return result.added ? { ...p, bank: result.bank } : null;
 }

@@ -11,7 +11,7 @@ import { basic, box, cachedGeo, capsule, cone, cyl, mesh, smat, sphere } from '.
 
 // ------------------------------------------------------------------ public types
 
-export type ToolKind = 'sword' | 'axe' | 'pickaxe' | 'rod';
+export type ToolKind = 'sword' | 'staff' | 'axe' | 'pickaxe' | 'rod';
 
 export interface GearTints {
   weapon?: TierId;
@@ -20,6 +20,8 @@ export interface GearTints {
   body?: TierId;
   legs?: TierId;
   pickaxe?: TierId;
+  /** A Magic Staff is wielded (glow colour of its crystal orb); replaces the sword. */
+  staff?: string;
 }
 
 /** Named parts the animator knows how to move. */
@@ -59,6 +61,8 @@ export interface Rig {
   bird?: boolean;
   hasWeapon?: boolean;
   activeTool?: ToolKind | null;
+  /** Glowing crystal orb at the tip of a wielded Magic Staff (pulses while casting). */
+  orb?: THREE.Object3D;
 }
 
 export interface RigPose {
@@ -75,6 +79,8 @@ export interface RigPose {
   action: 'none' | 'chop' | 'mine' | 'fish';
   /** Seconds since the action started. */
   actionPhase: number;
+  /** -1 / undefined = none, else 0..1 progress of a staff-raise spell cast. */
+  cast?: number;
 }
 
 // ------------------------------------------------------------------ local geometry helpers
@@ -171,6 +177,14 @@ function m(geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z 
 
 const S = (c: string, rough = 0.8) => smat(c, { rough });
 const metal = (c: string) => smat(c, { rough: 0.38, metal: 0.55 });
+/** Per-tier emissive sheen so high tiers read at a glance on a small phone screen (Rune glows cyan). */
+const TIER_SHEEN: Record<TierId, number> = { bronze: 0.04, iron: 0.03, steel: 0.06, mithril: 0.14, adamant: 0.2, rune: 0.34 };
+/** Polished armour plate for a tier colour: brighter metal + a faint self-lit sheen of the same hue. */
+export function armorMetal(c: string): THREE.MeshStandardMaterial {
+  const tier = TIERS.find((t) => TIER_INFO[t].color === c);
+  const sheen = tier ? TIER_SHEEN[tier] : 0.05;
+  return smat(c, { rough: 0.26, metal: 0.72, emissive: c, emissiveIntensity: sheen });
+}
 const cloth = (c: string) => smat(c, { rough: 0.92, side: THREE.DoubleSide });
 const DARK = '#0b0806';
 const WOOD = '#6a4a2a';
@@ -212,7 +226,7 @@ function swordGroup(color: string): THREE.Group {
     s.closePath();
     return s;
   }, 0.01, 0.007);
-  g.add(m(blade, metal(color), 0, 0.08, 0));
+  g.add(m(blade, armorMetal(color), 0, 0.08, 0));
   g.add(m(taper(0.02, 0.022, 0.14), S('#3a2416'), 0, -0.01, 0));
   const guard = m(cap(0.022, 0.16), metal('#8a6a3a'), 0, 0.07, 0);
   guard.rotation.z = Math.PI / 2;
@@ -265,6 +279,39 @@ function staffGroup(glow: string): THREE.Group {
   g.add(m(sph(0.075), basic(glow), 0, 1.3, 0));
   g.add(m(sph(0.13), basic(glow, 0.28), 0, 1.3, 0));
   return g;
+}
+
+/** Gnarled wooden walking staff (Elder Rowan). */
+function walkingStaffGroup(): THREE.Group {
+  const g = holder(0.12);
+  g.add(m(taperTube('walkStaff', [[0, -0.55, 0], [0.02, 0, 0.01], [-0.02, 0.6, 0], [0.04, 1.05, 0.02], [0.12, 1.18, 0]], 0.03, 0.022, 14, 7), S('#6a4a26', 0.95)));
+  g.add(m(sph(0.05), S('#4a3418', 0.9), 0.1, 1.18, 0));
+  return g;
+}
+
+/**
+ * Sculpted Magic Staff for the hero: slightly bent shaft with metal bands, three claw prongs
+ * gripping a faceted crystal and a soft additive halo. `orb` is returned for the cast pulse.
+ */
+export function magicStaffGroup(glow: string): { group: THREE.Group; orb: THREE.Object3D } {
+  const g = holder(0.35);
+  const wood = S('#5a3a1e', 0.85);
+  g.add(m(taperTube('magicStaff', [[0, -0.42, 0], [0.01, 0.1, 0], [-0.015, 0.6, 0.01], [0, 1.02, 0]], 0.026, 0.032, 14, 8), wood));
+  for (const y of [-0.05, 0.55, 0.95]) g.add(m(torus(0.034, 0.011), metal(GOLD), 0, y, 0).rotateX(Math.PI / 2));
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const prong = m(taperTube('staffProng', [[0, 0, 0], [0.05, 0.08, 0], [0.035, 0.17, 0]], 0.014, 0.004, 6, 5), metal(GOLD), 0, 1.0, 0);
+    prong.rotation.y = a;
+    g.add(prong);
+  }
+  const orb = new THREE.Group();
+  orb.position.y = 1.13;
+  const crystal = cachedGeo('ch:staffCrystal', () => new THREE.OctahedronGeometry(0.07, 0));
+  orb.add(m(crystal, smat(glow, { rough: 0.15, metal: 0.1, emissive: glow, emissiveIntensity: 1.6 }), 0, 0, 0, 1, 1.4, 1));
+  orb.add(m(sph(0.12), basic(glow, 0.3)));
+  orb.add(m(sph(0.18), basic(glow, 0.12)));
+  g.add(orb);
+  return { group: g, orb };
 }
 
 function hammerGroup(color: string): THREE.Group {
@@ -333,7 +380,7 @@ function kiteShield(color: string, trim = '#d4a843'): THREE.Group {
     s.quadraticCurveTo(-0.2, 0.28, 0, 0.3);
     return s;
   }, 0.03, 0.016);
-  g.add(m(geo, metal(color)));
+  g.add(m(geo, armorMetal(color)));
   g.add(m(sph(0.045), metal(trim), 0, 0.06, 0.03, 1, 1, 0.6));
   g.add(m(box(0.03, 0.42, 0.02), metal(trim), 0, 0, 0.026));
   g.rotation.y = -Math.PI / 2;
@@ -369,7 +416,7 @@ function batWing(color: string, boneColor: string, span: number, side: 1 | -1): 
 
 // ------------------------------------------------------------------ humanoid
 
-interface HumanOpts {
+export interface HumanOpts {
   skin: string;
   tunic: string;
   pants: string;
@@ -381,7 +428,7 @@ interface HumanOpts {
   helm?: { color: string; kind: 'full' | 'iron' | 'spiked'; crest?: string };
   cape?: string;
   shield?: string;
-  weapon?: { kind: 'sword' | 'club' | 'staff' | 'hammer' | 'scimitar'; color?: string; glow?: string };
+  weapon?: { kind: 'sword' | 'club' | 'staff' | 'hammer' | 'scimitar' | 'walking'; color?: string; glow?: string };
   ears?: boolean;
   robe?: string;
   hat?: string;
@@ -401,7 +448,7 @@ interface HumanOpts {
 
 const TORSO: [number, number][] = [[0, -0.1], [0.19, -0.1], [0.21, 0], [0.205, 0.14], [0.235, 0.3], [0.245, 0.4], [0.2, 0.5], [0.1, 0.56], [0, 0.57]];
 
-function buildHumanoid(o: HumanOpts): Rig {
+export function buildHumanoid(o: HumanOpts): Rig {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
@@ -409,7 +456,7 @@ function buildHumanoid(o: HumanOpts): Rig {
   const bony = !!o.bony;
   const skin = S(o.skin, 0.7);
   const bone = S(o.skin, 0.6);
-  const legMat = o.armorLegs ? metal(o.armorLegs) : S(o.pants, 0.9);
+  const legMat = o.armorLegs ? armorMetal(o.armorLegs) : S(o.pants, 0.9);
   const bootMat = S(o.boots ?? '#3a2a1c', 0.85);
   const hipY = 0.92;
   const limbR = 0.075 * bulk;
@@ -429,6 +476,7 @@ function buildHumanoid(o: HumanOpts): Rig {
     } else {
       leg.add(m(cap(limbR * 1.12, 0.3), legMat, 0, -0.21, 0));
       knee.add(m(sph(limbR * 1.04), legMat));
+      if (o.armorLegs) knee.add(m(sph(limbR * 1.1), legMat, 0, 0.01, limbR * 0.55, 1, 1, 0.6)); // knee guard
       knee.add(m(cap(limbR, 0.27), legMat, 0, -0.2, 0));
       knee.add(m(taper(limbR * 1.22, limbR * 1.12, 0.12), bootMat, 0, -0.33, 0));
       knee.add(m(sph(0.09), bootMat, 0, -0.42, 0.04, 1, 0.6, 1.5));
@@ -462,7 +510,7 @@ function buildHumanoid(o: HumanOpts): Rig {
   body.add(spine);
   const chest = new THREE.Group();
   spine.add(chest);
-  const torsoMat = o.armor ? metal(o.armor) : o.robe ? S(o.robe, 0.9) : S(o.tunic, 0.85);
+  const torsoMat = o.armor ? armorMetal(o.armor) : o.robe ? S(o.robe, 0.9) : S(o.tunic, 0.85);
   if (bony) {
     chest.add(m(cap(0.03, 0.5), bone, 0, 0.24, -0.06)); // spine column
     for (let i = 0; i < 4; i++) {
@@ -480,8 +528,10 @@ function buildHumanoid(o: HumanOpts): Rig {
       chest.add(m(torus(0.1, 0.025), S(o.tunic, 0.9), 0, 0.53, 0, 1, 0.75, 1).rotateX(Math.PI / 2));
     }
     if (o.armor) {
-      // pauldron rims & plate ridge
-      chest.add(m(box(0.025, 0.42, 0.02), metal(o.armor), 0, 0.25, 0.18 * bulk));
+      // plate ridge, chest plate & gold-trimmed gorget
+      chest.add(m(box(0.025, 0.42, 0.02), armorMetal(o.armor), 0, 0.25, 0.18 * bulk));
+      chest.add(m(sph(0.16), armorMetal(o.armor), 0, 0.34, 0.08 * bulk, 1.35 * bulk, 0.9, 0.62));
+      chest.add(m(torus(0.11, 0.028), metal(GOLD), 0, 0.53, 0, 1, 0.75, 1).rotateX(Math.PI / 2));
     }
     const belt = m(torus(0.205, 0.03), S('#4a3220', 0.7), 0, 0, 0, bulk, 0.72 * bulk, 1);
     belt.rotation.x = Math.PI / 2;
@@ -496,7 +546,7 @@ function buildHumanoid(o: HumanOpts): Rig {
 
   // ---- arms (shoulder pivot, elbow pivot, hand)
   const shoulderX = (bony ? 0.2 : 0.27) * bulk;
-  const armMat = o.armor ? metal(o.armor) : o.robe ? S(o.robe, 0.9) : S(o.tunic, 0.85);
+  const armMat = o.armor ? armorMetal(o.armor) : o.robe ? S(o.robe, 0.9) : S(o.tunic, 0.85);
   const makeArm = (side: number) => {
     const arm = new THREE.Group();
     arm.position.set(side * shoulderX, 0.45, 0);
@@ -513,6 +563,7 @@ function buildHumanoid(o: HumanOpts): Rig {
       hand.add(m(sph(0.045), bone, 0, -0.01, 0, 1, 1.2, 0.7));
     } else {
       arm.add(m(sph(0.088 * bulk), armMat));
+      if (o.armor) arm.add(m(partialSphere(0.13, Math.PI * 0.5), armMat, side * 0.02, 0.03, 0, 1.05 * bulk, 0.8, 1.05 * bulk)); // pauldron
       arm.add(m(cap(0.064 * bulk, 0.17), armMat, 0, -0.14, 0));
       elbow.add(m(sph(0.058 * bulk), o.armor ? armMat : o.robe ? armMat : skin));
       if (o.robe) elbow.add(m(taper(0.07 * bulk, 0.11 * bulk, 0.24), cloth(o.robe), 0, -0.13, 0));
@@ -597,7 +648,7 @@ function buildHumanoid(o: HumanOpts): Rig {
     }
   }
   if (o.helm) {
-    const hm = metal(o.helm.color);
+    const hm = armorMetal(o.helm.color);
     if (o.helm.kind === 'iron') {
       head.add(m(partialSphere(0.19, Math.PI * 0.5), hm, 0, 0.02, 0));
       head.add(m(torus(0.19, 0.02), hm, 0, 0.02, 0).rotateX(Math.PI / 2));
@@ -682,6 +733,7 @@ function buildHumanoid(o: HumanOpts): Rig {
       : w.kind === 'scimitar' ? scimitarGroup(w.color ?? '#c8ccd0')
       : w.kind === 'club' ? clubGroup()
       : w.kind === 'staff' ? staffGroup(w.glow ?? '#a070ff')
+      : w.kind === 'walking' ? walkingStaffGroup()
       : hammerGroup(w.color ?? '#9a9aa0');
     twoHanded = w.kind === 'staff' || w.kind === 'hammer';
     AR.hand.add(grp);
@@ -723,19 +775,23 @@ export function buildAdventurer(gear: GearTints, palette: { shirt?: string; hair
     pickaxe: pickaxeGroup(tierColor(gear.pickaxe) ?? TIER_INFO.bronze.color),
     rod: rodGroup(),
   };
-  if (gear.weapon) tools.sword = swordGroup(TIER_INFO[gear.weapon].color);
+  if (gear.staff) {
+    const staff = magicStaffGroup(gear.staff);
+    tools.staff = staff.group;
+    rig.orb = staff.orb;
+  } else if (gear.weapon) tools.sword = swordGroup(TIER_INFO[gear.weapon].color);
   for (const t of Object.values(tools)) if (t) hand.add(t);
   rig.tools = tools;
-  rig.hasWeapon = !!gear.weapon;
+  rig.hasWeapon = !!gear.weapon || !!gear.staff;
   finalize(rig);
   showTool(rig, null);
   return rig;
 }
 
-/** Show exactly one hand tool (null = sword if a weapon tier is equipped else empty hand). */
+/** Show exactly one hand tool (null = the wielded staff / sword, else an empty hand). */
 export function showTool(rig: Rig, kind: ToolKind | null): void {
   if (!rig.tools) return;
-  const want: ToolKind | null = kind ?? (rig.tools.sword ? 'sword' : null);
+  const want: ToolKind | null = kind ?? (rig.tools.staff ? 'staff' : rig.tools.sword ? 'sword' : null);
   for (const [k, obj] of Object.entries(rig.tools) as [ToolKind, THREE.Object3D | undefined][]) if (obj) obj.visible = k === want;
   rig.activeTool = want;
 }
@@ -1089,7 +1145,34 @@ function animateHumanoid(r: Rig, p: RigPose, breath: number) {
     elbowR = -0.7;
   }
 
-  if (p.attack >= 0) {
+  const cast = p.cast ?? -1;
+  if (cast >= 0) {
+    // Staff raise: lift the staff high overhead (wind-up), thrust it towards the target, settle.
+    const k = clamp01(cast);
+    let ax: number;
+    let ex: number;
+    if (k < 0.35) {
+      const u = smooth(k / 0.35);
+      ax = lerp(armRx, -2.9, u);
+      ex = lerp(elbowR, -0.15, u);
+    } else if (k < 0.6) {
+      const u = easeOut((k - 0.35) / 0.25);
+      ax = lerp(-2.9, -1.55, u);
+      ex = lerp(-0.15, -0.05, u);
+    } else {
+      const u = smooth((k - 0.6) / 0.4);
+      ax = lerp(-1.55, armRx, u);
+      ex = lerp(-0.05, elbowR, u);
+    }
+    armRx = ax;
+    elbowR = ex;
+    armRz = 0.05;
+    armLx = -0.5 - 0.4 * Math.sin(k * Math.PI);
+    elbowL = -0.9;
+    spineX -= 0.12 * Math.sin(k * Math.PI);
+    headY = 0;
+    if (r.orb) r.orb.scale.setScalar(1 + 0.9 * Math.sin(k * Math.PI));
+  } else if (p.attack >= 0) {
     const k = clamp01(p.attack);
     const restX = armRx;
     const restE = elbowR;
@@ -1215,6 +1298,7 @@ function animateHumanoid(r: Rig, p: RigPose, breath: number) {
     r.head.rotation.y = headY - spineY * 0.5;
   }
   r.chest?.scale.set(1 + breath * 0.012, 1 + breath * 0.018, 1 + breath * 0.02);
+  if (r.orb && cast < 0) r.orb.scale.setScalar(1 + 0.08 * Math.sin(p.t * 3 + p.idlePhase));
   r.body.position.y = p.moving ? lift * 0.045 : breath * 0.008 - kneeBias * 0.12;
   if (r.cape) {
     r.cape.rotation.x = 0.08 - spineX * 0.6 + (p.moving ? 0.38 + lift * 0.1 : 0.04 * Math.sin(p.t * 1.3 + p.idlePhase));

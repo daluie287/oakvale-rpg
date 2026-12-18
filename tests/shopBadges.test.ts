@@ -48,6 +48,6 @@ describe('shop requirement badges', () => {
     act(() => weapons.click());
     const badges = [...el.querySelectorAll('.req-badge')].map((b) => b.textContent);
     expect(badges.length).toBeGreaterThan(0);
-    expect(badges.every((t) => /^Requires (Attack|Defence|Strength) Lv \d+$/.test(t ?? ''))).toBe(true);
+    expect(badges.every((t) => /^Requires (Attack|Defence|Strength|Magic) Lv \d+$/.test(t ?? ''))).toBe(true);
   });
 });

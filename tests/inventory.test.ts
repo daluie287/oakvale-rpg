@@ -358,7 +358,7 @@ describe('shop', () => {
 
   it('buy rejects unknown / unstocked items and bad quantities', () => {
     const p = player({ gp: 1_000_000 });
-    expect(buy(p, 'rune_weapon', 1).ok).toBe(false);
+    expect(buy(p, 'demon_slayer_trophy', 1).ok).toBe(false);
     expect(buy(p, 'not_an_item', 1).ok).toBe(false);
     expect(buy(p, 'bread', 0).ok).toBe(false);
     expect(buy(p, 'bread', -1).ok).toBe(false);
@@ -772,4 +772,15 @@ describe('sanitizePlayer caps and equipment requirements', () => {
     expect(s.bank.rune_weapon).toBe(3);
     expect(countItem(s.inventory, 'logs')).toBe(INVENTORY_SIZE);
   });
+});
+
+it('swaps staves without duplicating equipment or keeping excess mana', () => {
+  const p = player({ equipment: { weapon: 'bronze_weapon' }, inventory: inv(['apprentice_staff', 1], ['elemental_staff', 1]) });
+  expect(equip(p, 1).ok).toBe(false);
+  const worn = equip(p, 0).player;
+  expect(worn.inventory[0]?.id).toBe(p.equipment.weapon);
+  const back = equip({ ...worn, mana: 17 }, 0).player;
+  expect(back.inventory).toEqual(p.inventory);
+  expect(back.equipment).toEqual(p.equipment);
+  expect(back.mana).toBe(12);
 });

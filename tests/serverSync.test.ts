@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BOOST_LEVEL } from '../src/engine/boost.ts';
+import { BOOST40_LEVEL } from '../src/engine/boost.ts';
 import { level, newPlayer, type Player } from '../src/engine/player.ts';
 import { SKILLS, xpForLevel } from '../src/engine/xp.ts';
 import { enterGame } from '../src/lib/enterGame.ts';
@@ -31,7 +31,7 @@ function harness(boot: ReturnType<typeof enterGame>, server: { save: unknown; fa
   });
   const up = createServerUploader({
     sync: boot.sync,
-    boostEligible: boot.boostEligible,
+    boostLevel: boot.boostLevel,
     getSave,
     putSave: async (p) => {
       if (server.fail) throw new Error('Server timed out.');
@@ -90,10 +90,10 @@ describe('reconcileUnverified', () => {
     expect(reconcileUnverified(sync(false, 100), realSave('a', 100), false).action).toBe('upload');
   });
   it('no server save → upload', () => {
-    expect(reconcileUnverified(sync(true), null, true).action).toBe('upload');
+    expect(reconcileUnverified(sync(true), null, 20).action).toBe('upload');
   });
   it('adopted save gets the boost when the session qualifies', () => {
-    const r = reconcileUnverified(sync(true), realSave('a'), true);
+    const r = reconcileUnverified(sync(true), realSave('a'), 20);
     expect(r.action === 'adopt' && r.boosted && r.player.flags?.boost20).toBe(true);
   });
 });
@@ -105,7 +105,7 @@ describe('boost never uploads a blank fallback over a real server save', () => {
     const picked = pickServerPlayer('daluie', { ok: false }, null);
     const boot = enterGame(session(), picked.player, picked.sync);
     expect(boot.boosted).toBe(false); // deferred
-    expect(boot.boostEligible).toBe(true);
+    expect(boot.boostLevel).toBe(40);
     expect(loadServerBackup('daluie')).toBeNull(); // the stand-in is not persisted
 
     const h = harness(boot, server);
@@ -125,14 +125,14 @@ describe('boost never uploads a blank fallback over a real server save', () => {
     expect(p.gp).toBe(98_765);
     expect(p.bank).toEqual({ trout: 50 });
     expect(level(p, 'mining')).toBe(40);
-    for (const s of SKILLS) expect(level(p, s), s).toBeGreaterThanOrEqual(BOOST_LEVEL);
+    for (const s of SKILLS) expect(level(p, s), s).toBeGreaterThanOrEqual(BOOST40_LEVEL);
     expect(h.up.pending).toBe(false);
 
     // The follow-up save (Game marks the replacement dirty) uploads the boosted real save.
     await h.up.save({ keepalive: false });
     expect(h.puts).toHaveLength(1);
     expect(h.puts[0].gp).toBe(98_765);
-    expect(h.puts[0].flags?.boost20).toBe(true);
+    expect(h.puts[0].flags?.boost40).toBe(true);
   });
 
   it('getSave failed + server really has no save: boost the new character and upload it', async () => {
@@ -142,7 +142,7 @@ describe('boost never uploads a blank fallback over a real server save', () => {
     await h.up.save({ keepalive: false });
     expect(h.replaced).toEqual([expect.objectContaining({ adopted: false, boosted: true })]);
     expect(h.puts).toHaveLength(1);
-    expect(h.puts[0].flags?.boost20).toBe(true);
+    expect(h.puts[0].flags?.boost40).toBe(true);
   });
 
   it('server confirmed no save at login: boost applies right away and uploads directly', async () => {
@@ -152,7 +152,7 @@ describe('boost never uploads a blank fallback over a real server save', () => {
     const h = harness(boot, { save: null });
     await h.up.save({ keepalive: false });
     expect(h.getSave).not.toHaveBeenCalled();
-    expect(h.puts[0].flags?.boost20).toBe(true);
+    expect(h.puts[0].flags?.boost40).toBe(true);
   });
 
   it('non-boost accounts with an unverified stand-in also adopt the real save instead of overwriting it', async () => {
@@ -163,7 +163,7 @@ describe('boost never uploads a blank fallback over a real server save', () => {
     await h.up.save({ keepalive: false });
     expect(h.puts).toHaveLength(0);
     expect(h.replaced[0]).toMatchObject({ adopted: true, boosted: false });
-    expect(h.latest().flags?.boost20).toBeUndefined();
+    expect(h.latest().flags?.boost40).toBeUndefined();
   });
 });
 
@@ -176,7 +176,7 @@ describe('an unsynced boost does not stay local forever', () => {
     const server = { save: realSave() as unknown, fail: true };
     await expect(harness(boot1, server).up.save({ keepalive: false })).rejects.toThrow();
 
-    // Session 2 (reload): backup already has flags.boost20, so enterGame does not re-boost...
+    // Session 2 (reload): backup already has flags.boost40, so enterGame does not re-boost...
     server.fail = false;
     const second = pickServerPlayer('daluie', { ok: true, save: server.save }, loadServerBackup('daluie'));
     expect(second.sync.state).toBe('ahead');
@@ -195,7 +195,7 @@ describe('an unsynced boost does not stay local forever', () => {
       vi.useRealTimers();
     }
     expect(h.puts).toHaveLength(1);
-    expect(h.puts[0].flags?.boost20).toBe(true);
+    expect(h.puts[0].flags?.boost40).toBe(true);
     expect(h.puts[0].gp).toBe(98_765);
   });
 });

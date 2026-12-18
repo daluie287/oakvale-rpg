@@ -1,3 +1,4 @@
+import { recordQuestEvent } from './quests.ts';
 import { addItem, findSlot, removeAt } from './inventory.ts';
 import { getItem, type Bonuses } from './items.ts';
 import { getMonster, type MonsterDef } from './monsters.ts';
@@ -79,6 +80,7 @@ export interface Encounter {
   monsterHp: number;
   status: 'fighting' | 'won' | 'lost' | 'fled';
   ticks: number;
+  chilledTurns?: number;
 }
 
 export type CombatEvent =
@@ -140,6 +142,25 @@ export function respawn(p: Player): Player {
   return { ...p, hp: maxHp(p), stats: { ...p.stats, deaths: p.stats.deaths + 1 } };
 }
 
+export function resolveKill(player: Player, m: MonsterDef, rng: Rng, events: CombatEvent[]): Player {
+  events.push({ kind: 'kill', monsterId: m.id });
+  const loot = rollLoot(m, rng);
+  let inv = player.inventory;
+  const got: { id: string; qty: number }[] = [];
+  const lost: { id: string; qty: number }[] = [];
+  for (const it of loot.items) {
+    const r = addItem(inv, it.id, it.qty);
+    inv = r.inv;
+    if (r.added > 0) got.push({ id: it.id, qty: r.added });
+    if (r.leftover > 0) lost.push({ id: it.id, qty: r.leftover });
+  }
+  const kills = { ...player.stats.kills, [m.id]: (player.stats.kills[m.id] ?? 0) + 1 };
+  player = { ...player, inventory: inv, gp: Math.min(MAX_GP, player.gp + loot.gp), stats: { ...player.stats, kills } };
+  events.push({ kind: 'loot', gp: loot.gp, items: got, lost });
+  if (lost.length) events.push({ kind: 'log', text: 'Your inventory is full! Some loot was left behind.' });
+  return recordQuestEvent(player, { kind: 'kill', monsterId: m.id, zone: m.zone });
+}
+
 /** Resolve one combat tick: player swings, monster swings back, auto-eat, death/loot. */
 export function combatTick(p: Player, enc: Encounter, rng: Rng): { player: Player; encounter: Encounter; events: CombatEvent[] } {
   const events: CombatEvent[] = [];
@@ -161,25 +182,15 @@ export function combatTick(p: Player, enc: Encounter, rng: Rng): { player: Playe
 
   if (encounter.monsterHp <= 0) {
     encounter = { ...encounter, monsterHp: 0, status: 'won' };
-    events.push({ kind: 'kill', monsterId: m.id });
-    const loot = rollLoot(m, rng);
-    let inv = player.inventory;
-    const got: { id: string; qty: number }[] = [];
-    const lost: { id: string; qty: number }[] = [];
-    for (const it of loot.items) {
-      const r = addItem(inv, it.id, it.qty);
-      inv = r.inv;
-      if (r.added > 0) got.push({ id: it.id, qty: r.added });
-      if (r.leftover > 0) lost.push({ id: it.id, qty: r.leftover });
-    }
-    const kills = { ...player.stats.kills, [m.id]: (player.stats.kills[m.id] ?? 0) + 1 };
-    player = { ...player, inventory: inv, gp: Math.min(MAX_GP, player.gp + loot.gp), stats: { ...player.stats, kills } };
-    events.push({ kind: 'loot', gp: loot.gp, items: got, lost });
-    if (lost.length) events.push({ kind: 'log', text: 'Your inventory is full! Some loot was left behind.' });
+    player = resolveKill(player, m, rng, events);
     return { player, encounter, events };
   }
 
   // Monster attack
+  if (encounter.chilledTurns) {
+    encounter.chilledTurns--;
+    return { player, encounter, events };
+  }
   const mAcc = hitChance(monsterAttackRoll(m), defenceRoll(stats));
   const taken = Math.min(player.hp, rollHit(rng, mAcc, m.maxHit));
   events.push({ kind: 'hit', target: 'player', amount: taken });

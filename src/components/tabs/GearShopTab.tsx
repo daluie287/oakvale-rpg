@@ -12,11 +12,20 @@ import { EquipButton, ItemActionSheet, ItemDetails } from '../ItemActionSheet.ts
 import { Panel } from '../ui.tsx';
 import { InventoryGrid } from './BagBankTab.tsx';
 
+type ShopCat = 'food' | 'weapon' | 'magic' | 'armour' | 'tools';
+const SHOP_CATS: { id: ShopCat; label: string }[] = [
+  { id: 'tools', label: 'Pickaxes' },
+  { id: 'weapon', label: 'Weapons' },
+  { id: 'magic', label: 'Staves' },
+  { id: 'armour', label: 'Armour' },
+  { id: 'food', label: 'Food' },
+];
+
 const SLOT_LABEL: Record<EquipSlot, string> = { weapon: 'Weapon', shield: 'Shield', helm: 'Helm', body: 'Body', legs: 'Legs' };
 
 export default function GearShopTab({ game }: { game: GameApi }) {
   const { player } = game;
-  const [shopCat, setShopCat] = useState<'food' | 'weapon' | 'armour' | 'tools'>('tools');
+  const [shopCat, setShopCat] = useState<ShopCat>('tools');
   // Pinned to the item id: if background activity changes the slot, the sheet closes.
   const [sellSelection, setSellSel] = useSlotSelection(player.inventory);
   const sellSel = sellSelection?.index ?? null;
@@ -29,7 +38,8 @@ export default function GearShopTab({ game }: { game: GameApi }) {
     const d = getItem(e.id);
     if (shopCat === 'food') return d.kind === 'food';
     if (shopCat === 'tools') return d.kind === 'tool';
-    if (shopCat === 'weapon') return d.slot === 'weapon' || d.slot === 'shield';
+    if (shopCat === 'magic') return d.icon === 'staff';
+    if (shopCat === 'weapon') return (d.slot === 'weapon' || d.slot === 'shield') && d.icon !== 'staff';
     return d.slot === 'helm' || d.slot === 'body' || d.slot === 'legs';
   });
   const sellSlot = sellSel !== null ? player.inventory[sellSel] : null;
@@ -86,10 +96,10 @@ export default function GearShopTab({ game }: { game: GameApi }) {
           </span>
         }
       >
-        <div className="grid grid-cols-4 gap-1.5 mb-2">
-          {(['tools', 'weapon', 'armour', 'food'] as const).map((c) => (
-            <button key={c} className={`btn text-xs px-1 ${shopCat === c ? 'btn-active' : ''}`} onClick={() => setShopCat(c)}>
-              {c === 'weapon' ? 'Weapons' : c === 'armour' ? 'Armour' : c === 'tools' ? 'Pickaxes' : 'Food'}
+        <div className="grid grid-cols-5 gap-1 mb-2">
+          {SHOP_CATS.map((c) => (
+            <button key={c.id} className={`btn text-[11px] px-0.5 ${shopCat === c.id ? 'btn-active' : ''}`} onClick={() => setShopCat(c.id)} aria-pressed={shopCat === c.id}>
+              {c.label}
             </button>
           ))}
         </div>
@@ -110,6 +120,11 @@ export default function GearShopTab({ game }: { game: GameApi }) {
                   )}
                   <div className="text-[10px] font-mono text-parch-dim">
                     {d.bonuses ? `A+${d.bonuses.att} S+${d.bonuses.str} D+${d.bonuses.def} · ` : d.heal ? `Heals ${d.heal} · ` : d.speed ? `${d.speed}x mining speed · ` : ''}
+                    {(d.magicBonus || d.manaBonus) && (
+                      <span className="block text-[#a9b8ff]" data-testid="shop-magic">
+                        Magic +{d.magicBonus ?? 0} · Mana +{d.manaBonus ?? 0}
+                      </span>
+                    )}
                     {d.req && !unmet && (
                       <span className="text-heal">
                         {SKILL_NAMES[d.req.skill]} Lv {d.req.level} ✓

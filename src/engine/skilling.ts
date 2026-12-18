@@ -1,3 +1,4 @@
+import { recordQuestEvent } from './quests.ts';
 import { TICK_MS } from './combat.ts';
 import { addItem, capacityFor, countItem, MAX_SAFE_QUANTITY, removeItem } from './inventory.ts';
 import { EQUIP_SLOTS, getItem, isItem, PICKAXE_INFO, type ItemDef } from './items.ts';
@@ -160,7 +161,7 @@ export function gather(p: Player, nodeId: string, rng: Rng): SkillResult {
   const stats = { ...p.stats, [statKey]: Math.min(MAX_SAFE_QUANTITY, p.stats[statKey] + 1) };
   const r = grantXp({ ...p, inventory: inv, stats }, node.skill, node.xp);
   return {
-    player: r.player,
+    player: node.skill === 'mining' ? recordQuestEvent(r.player, { kind: 'mine', itemId: node.product }) : r.player,
     ok: true,
     success: true,
     xp: node.xp,
@@ -215,7 +216,7 @@ export function cook(p: Player, rawId: string, rng: Rng): SkillResult {
   }
   const r = grantXp({ ...p, inventory: inv, stats }, 'cooking', recipe.xp);
   return {
-    player: r.player,
+    player: recordQuestEvent(r.player, { kind: 'cook', itemId: recipe.cooked }),
     ok: true,
     success: true,
     xp: recipe.xp,

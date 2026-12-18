@@ -1,3 +1,5 @@
+import { ZONE_MAP, type ZoneId } from '../engine/monsters.ts';
+import type { NPCS } from '../engine/questData.ts';
 /**
  * Pure world navigation for tap-to-walk: walkable bounds, river / lava obstacle bands,
  * bridge crossings, building blockers and simple waypoint pathing.
@@ -139,13 +141,104 @@ const SCENERY: Record<SceneZone, Circle[]> = {
   vault: [],
 };
 
+export const GATE_TRIGGER_RADIUS = 1.2;
+export interface ZoneGate {
+  id: string;
+  side: 'east' | 'west';
+  targetZone: ZoneId;
+  spawnGateId: string;
+  label: string;
+  pos: Vec2;
+  spawnPoint: Vec2;
+}
+
+function gate(zone: ZoneId, side: ZoneGate['side'], targetZone: ZoneId): ZoneGate {
+  const east = side === 'east';
+  return {
+    id: `gate_${zone}_${side}`, side, targetZone,
+    spawnGateId: `gate_${targetZone}_${east ? 'west' : 'east'}`,
+    label: ZONE_MAP[targetZone].name,
+    pos: { x: east ? 12.6 : -12.6, z: 0 },
+    spawnPoint: { x: east ? 10.4 : -10.4, z: 0 },
+  };
+}
+
+const gates: Record<SceneZone, readonly ZoneGate[]> = {
+  farm: [gate('farm', 'east', 'woods')],
+  woods: [gate('woods', 'west', 'farm'), gate('woods', 'east', 'crypt')],
+  crypt: [gate('crypt', 'west', 'woods'), gate('crypt', 'east', 'peak')],
+  peak: [gate('peak', 'west', 'crypt')],
+  vault: [],
+};
+
+export function getZoneGates(zoneId: SceneZone) {
+  return gates[zoneId];
+}
+
+export function getGateSpawnPoint(zoneId: SceneZone, gateId: string) {
+  return gates[zoneId].find(g => g.id === gateId)?.spawnPoint;
+}
+
+export function findTriggeredGate(zoneId: SceneZone, pos: Vec2, triggerRadius = GATE_TRIGGER_RADIUS) {
+  return gates[zoneId].find(g => Math.hypot(pos.x - g.pos.x, pos.z - g.pos.z) <= triggerRadius);
+}
+
+export type NpcId = keyof typeof NPCS;
+/**
+ * A placed NPC; `prop` is the small anvil / bank chest beside it. Like monsters, NPCs and their props
+ * are not nav blockers (their spots stay walkable so the hero can always walk up and talk).
+ */
+export interface ZoneNpc {
+  npcId: NpcId;
+  pos: Vec2;
+  prop?: { kind: 'anvil' | 'chest'; x: number; z: number };
+}
+export const ZONE_NPCS: Record<SceneZone, readonly ZoneNpc[]> = {
+  farm: [
+    { npcId: 'rowan', pos: { x: -3, z: 3 } },
+    { npcId: 'borin', pos: { x: 5, z: 4 }, prop: { kind: 'anvil', x: 5.95, z: 3.7 } },
+    { npcId: 'maren', pos: { x: 2, z: 4 }, prop: { kind: 'chest', x: 1.05, z: 3.75 } },
+  ],
+  woods: [{ npcId: 'lyra', pos: { x: -5, z: 3 } }],
+  crypt: [{ npcId: 'kael', pos: { x: 5, z: 3 } }],
+  peak: [{ npcId: 'kael', pos: { x: -9, z: 2.5 } }],
+  vault: [],
+};
+
+export function getZoneNpcs(zoneId: SceneZone): readonly ZoneNpc[] {
+  return ZONE_NPCS[zoneId];
+}
+
+/** Stone archway pillars sit this far either side of the gate centre (along z); they are solid. */
+export const GATE_PILLAR_OFFSET = 1.45;
+export const GATE_PILLAR_RADIUS = 0.3;
+
+function gateBlockers(zone: SceneZone): Circle[] {
+  return gates[zone].flatMap((g) => [-1, 1].map((s) => ({ x: g.pos.x, z: g.pos.z + s * GATE_PILLAR_OFFSET, r: GATE_PILLAR_RADIUS })));
+}
+
+/** Where the hero stands to talk to an NPC: in front of it, on the side the hero approaches from. */
+export function npcTalkPoint(npc: ZoneNpc, from: Vec2): Vec2 {
+  let dx = from.x - npc.pos.x;
+  let dz = from.z - npc.pos.z;
+  const d = Math.hypot(dx, dz);
+  if (d < 1e-3) {
+    dx = 0;
+    dz = 1;
+  } else {
+    dx /= d;
+    dz /= d;
+  }
+  return { x: npc.pos.x + dx * 1.05, z: npc.pos.z + dz * 1.05 };
+}
+
 function navMap(zone: SceneZone, water: WaterKind | null, bridge: NavMap['bridge']): NavMap {
   return {
     bounds: NAV_BOUNDS,
     water: water ? { z0: RIVER[0], z1: RIVER[1], kind: water } : null,
     bridge,
     buildings: BUILDINGS[zone],
-    blockers: [...BUILDINGS[zone], ...SCENERY[zone]],
+    blockers: [...BUILDINGS[zone], ...SCENERY[zone], ...gateBlockers(zone)],
   };
 }
 

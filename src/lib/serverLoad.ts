@@ -1,4 +1,4 @@
-import { applyLevelBoost } from '../engine/boost.ts';
+import { applyBoost, type BoostLevel } from '../engine/boost.ts';
 import { newPlayer, sanitizePlayer, type Player } from '../engine/player.ts';
 
 /**
@@ -39,19 +39,19 @@ export function pickServerPlayer(username: string, fetched: ServerFetch, backup:
  * the boost) when the server holds real progress the local copy would overwrite: always for a blank
  * fallback, otherwise when the server save is newer than the backup we loaded. Else `upload`.
  */
-export function reconcileUnverified(sync: ServerSync, remoteRaw: unknown, boostEligible: boolean):
+export function reconcileUnverified(sync: ServerSync, remoteRaw: unknown, boostLevel: BoostLevel):
   { action: 'upload' } | { action: 'adopt'; player: Player; boosted: boolean } {
   const remote = sanitizePlayer(remoteRaw);
   if (!remote) return { action: 'upload' };
   if (!sync.fallback && remote.updatedAt <= sync.baseUpdatedAt) return { action: 'upload' };
-  if (!boostEligible) return { action: 'adopt', player: remote, boosted: false };
-  const r = applyLevelBoost(remote);
+  if (!boostLevel) return { action: 'adopt', player: remote, boosted: false };
+  const r = applyBoost(remote, boostLevel);
   return { action: 'adopt', player: r.player, boosted: r.applied };
 }
 
 export interface ServerUploaderOptions {
   sync: ServerSync | undefined;
-  boostEligible: boolean;
+  boostLevel: BoostLevel;
   getSave: () => Promise<{ save: unknown }>;
   putSave: (p: Player, opts: { keepalive: boolean }) => Promise<unknown>;
   /** The current in-game player. */
@@ -78,15 +78,15 @@ export function createServerUploader(o: ServerUploaderOptions) {
     },
     async save({ keepalive }: { keepalive: boolean }) {
       if (pending) {
-        const r = reconcileUnverified(pending, (await o.getSave()).save, o.boostEligible);
+        const r = reconcileUnverified(pending, (await o.getSave()).save, o.boostLevel);
         pending = null;
         if (r.action === 'adopt') {
           // The replaced player is marked dirty by the caller and uploaded by the next save.
           o.replace(r.player, { adopted: true, boosted: r.boosted });
           return;
         }
-        if (o.boostEligible) {
-          const b = applyLevelBoost(o.latest());
+        if (o.boostLevel) {
+          const b = applyBoost(o.latest(), o.boostLevel);
           if (b.applied) o.replace(b.player, { adopted: false, boosted: true });
         }
       }
