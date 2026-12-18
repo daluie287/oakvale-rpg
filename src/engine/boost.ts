@@ -1,5 +1,5 @@
 import { storeItem } from './economy.ts';
-import { EQUIP_SLOTS } from './items.ts';
+import { ARMOUR_SLOTS, EQUIP_SLOTS } from './items.ts';
 import { maxMana, maxHp, type Player } from './player.ts';
 import { SKILLS, xpForLevel } from './xp.ts';
 
@@ -51,7 +51,7 @@ export function applyLevel40Boost(p: Player) {
   for (const skill of SKILLS) xp[skill] = Math.max(xp[skill], xpForLevel(BOOST40_LEVEL));
   const equipment = { ...p.equipment };
   let player = { ...p, xp, equipment };
-  for (const slot of EQUIP_SLOTS) {
+  for (const slot of ARMOUR_SLOTS) {
     const old = equipment[slot];
     const rune = 'rune_' + slot;
     if (old && old !== rune) {
@@ -72,12 +72,48 @@ export function applyLevel40Boost(p: Player) {
   };
 }
 
+/** Item every v4-boosted account receives. */
+export const V4_BOOST_ITEM = 'magic_bow';
+
+/** Owned anywhere: bag, bank or equipped. */
+function owns(p: Player, id: string): boolean {
+  return (p.bank[id] ?? 0) > 0 || p.inventory.some((s) => s?.id === id) || EQUIP_SLOTS.some((s) => p.equipment[s] === id);
+}
+
+/**
+ * v4 Level 40 boost, guarded by `flags.boost40v4` (idempotent). Runs even when the v3 `boost40` already
+ * did: raises all 11 skills (incl. Smithing & Ranged) to at least level 40, refills HP & Mana, applies the
+ * v3 Rune set + Runic Staff first if `boost40` hasn't run yet, and adds a Magic Bow (bag, else bank)
+ * unless one is already owned. If something doesn't fit anywhere, nothing changes.
+ */
+export function applyV4Boost(p: Player): { player: Player; applied: boolean } {
+  const unchanged = { player: p, applied: false };
+  if (p.flags?.boost40v4) return unchanged;
+  let player = p;
+  if (!p.flags?.boost40) {
+    const v3 = applyLevel40Boost(p);
+    if (!v3.applied) return unchanged;
+    player = v3.player;
+  }
+  const xp = { ...player.xp };
+  const floor = xpForLevel(BOOST40_LEVEL);
+  for (const skill of SKILLS) xp[skill] = Math.max(xp[skill] ?? 0, floor);
+  player = { ...player, xp };
+  if (!owns(player, V4_BOOST_ITEM)) {
+    const stored = storeItem(player, V4_BOOST_ITEM);
+    if (!stored) return unchanged;
+    player = stored;
+  }
+  player = { ...player, flags: { ...player.flags, boost40: true, boost40v4: true } };
+  return { player: { ...player, hp: maxHp(player), mana: maxMana(player) }, applied: true };
+}
+
 export function boostLevelFor(username: string, search: string): BoostLevel {
   return isBoostAccount(username) ? BOOST40_LEVEL : requestedLevel(search);
 }
 
 export function applyBoost(p: Player, level: BoostLevel) {
-  if (level === BOOST40_LEVEL) return applyLevel40Boost(p);
+  if (level === BOOST40_LEVEL) return applyV4Boost(p);
   return level ? applyLevelBoost(p) : { player: p, applied: false };
 }
 

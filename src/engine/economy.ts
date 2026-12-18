@@ -165,6 +165,7 @@ export const SHOP_STOCK: ShopEntry[] = [
   'rune_weapon', 'rune_shield', 'rune_helm', 'rune_body', 'rune_legs',
   'apprentice_staff', 'elemental_staff', 'runic_staff',
   'bronze_pickaxe', 'iron_pickaxe', 'steel_pickaxe', 'mithril_pickaxe', 'rune_pickaxe',
+  'shortbow', 'oak_bow', 'willow_bow', 'yew_bow', 'magic_bow',
 ].map((id) => ({ id, price: getItem(id).value }));
 
 export function buy(p: Player, id: string, qty = 1): ActionResult {
@@ -235,6 +236,28 @@ export function grantPQLoot(p: Player, loot: { gp: number; items: { id: string; 
   }
   const next = addGp({ ...p, inventory: inv, bank }, loot.gp);
   return { ...next, stats: { ...next.stats, pqClears: Math.min(MAX_SAFE_QUANTITY, next.stats.pqClears + 1) } };
+}
+
+/**
+ * Pick up a ground-loot pile: adds what fits to the bag and returns what is left on the ground.
+ * Never creates items (unknown ids / bad quantities are dropped from the pile).
+ */
+export function pickupLoot(p: Player, items: { id: string; qty: number }[]): {
+  player: Player;
+  picked: { id: string; qty: number }[];
+  left: { id: string; qty: number }[];
+} {
+  let inv = p.inventory;
+  const picked: { id: string; qty: number }[] = [];
+  const left: { id: string; qty: number }[] = [];
+  for (const it of items) {
+    if (!isItem(it.id) || !Number.isSafeInteger(it.qty) || it.qty <= 0) continue;
+    const r = addItem(inv, it.id, it.qty);
+    inv = r.inv;
+    if (r.added > 0) picked.push({ id: it.id, qty: r.added });
+    if (r.leftover > 0) left.push({ id: it.id, qty: r.leftover });
+  }
+  return { player: picked.length ? { ...p, inventory: inv } : p, picked, left };
 }
 
 /** Return null so the caller can roll back if both storage destinations are full. */

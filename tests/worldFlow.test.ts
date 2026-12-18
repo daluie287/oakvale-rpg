@@ -343,7 +343,7 @@ describe('connected world and magic', () => {
       game.castCombatSpell('frost_blast');
       game.castCombatSpell('fireball');
     });
-    expect(game.spellVfx).toMatchObject({ spellId: 'frost_blast', hit: true, damage: 9, monsterId: 'skeleton' });
+    expect(game.spellVfx).toMatchObject({ spellId: 'frost_blast', hit: true, damage: 10, monsterId: 'skeleton' });
     expect(game.player.mana).toBe(40);
     expect(game.player.xp.magic).toBeGreaterThan(p.xp.magic);
     expect(game.player.quests.trial_elements?.counts).toEqual([0, 1, 0]);
@@ -424,7 +424,10 @@ describe('connected world and magic', () => {
     });
     advance(5000);
     expect(game.player.quests.borins_forge?.counts).toEqual([3]);
-    expect(game.toasts.at(-1)?.text).toMatch(/ready to turn in/);
+    // Math.random is mocked to 0, so every ore also rolls a bonus gem (v4) — its toast follows the quest one.
+    expect(game.toasts.some((t) => /ready to turn in/.test(t.text))).toBe(true);
+    expect(game.toasts.at(-1)?.text).toMatch(/You found an Uncut Sapphire/);
+    expect(countItem(game.player.inventory, 'uncut_sapphire')).toBe(3);
     vi.mocked(Math.random).mockReturnValue(0.99);
     act(() => {
       game.acceptQuest('oakvale_stew');

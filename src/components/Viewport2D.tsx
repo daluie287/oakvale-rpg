@@ -3,10 +3,10 @@ import { getMonster } from '../engine/monsters.ts';
 import { TIER_INFO } from '../engine/items.ts';
 import { FxLayer } from '../world/fx.ts';
 import { PLAYER_KEY } from '../world/constants.ts';
-import { getZoneGates, getZoneNpcs, resourcesFor, type SceneZone } from '../world/navigation.ts';
+import { getZoneGates, getZoneNpcs, getZoneStations, resourcesFor, type SceneZone } from '../world/navigation.ts';
 import { NPCS } from '../engine/questData.ts';
 import { SPELL_MAP } from '../engine/magic.ts';
-import type { SpellVfx } from '../world/fx.ts';
+import type { ArrowVfx, SpellVfx } from '../world/fx.ts';
 import { SHEET_ANCHOR } from './ItemActionSheet.tsx';
 import { gateLabel, NpcMarkerBadge } from './npcUi.tsx';
 import { GATHER_NODES } from '../engine/skilling.ts';
@@ -78,6 +78,10 @@ export default function Viewport2D(props: ViewportProps) {
           void el.offsetWidth;
           el.classList.add('shake');
         }
+      } else if (ev.kind === 'arrow') {
+        if (ev.arrowVfx) playArrow2D(ev.arrowVfx);
+      } else if (ev.kind === 'lootBeam') {
+        if (ev.lootBeam?.rare) playBeam2D(ev.lootBeam.anchor);
       } else if (ev.kind !== 'death' && ev.kind !== 'revive') {
         if (ev.spellVfx) playSpell2D(ev.spellVfx);
         layer.spawn(ev);
@@ -116,6 +120,48 @@ export default function Viewport2D(props: ViewportProps) {
     setTimeout(() => els.forEach((e) => e.remove()), 1000);
   }
 
+  /** Centre of a card relative to the viewport root (null if it isn't rendered). */
+  function cardCenter(key: string, yFrac = 0.5) {
+    const root = rootRef.current;
+    const el = cardRefs.current.get(key);
+    if (!root || !el) return null;
+    const rr = root.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return { x: r.left - rr.left + r.width / 2, y: r.top - rr.top + r.height * yFrac };
+  }
+
+  /** Crisp 2D arrow: a fletched shaft streaks from the hero card to the target card. */
+  function playArrow2D(v: ArrowVfx) {
+    const fxRoot = fxRootRef.current;
+    const to = cardCenter(v.targetKey);
+    const from = cardCenter(PLAYER_KEY, 0.35);
+    if (!fxRoot || !to) return;
+    const fx = from ?? { x: to.x, y: to.y + 140 };
+    const el = document.createElement('div');
+    el.className = `arrow2d${v.relation === 'advantage' ? ' arrow2d-hot' : ''}`;
+    el.dataset.arrow = v.hit ? 'hit' : 'miss';
+    el.style.left = `${to.x}px`;
+    el.style.top = `${to.y}px`;
+    el.style.setProperty('--dx', `${fx.x - to.x}px`);
+    el.style.setProperty('--dy', `${fx.y - to.y}px`);
+    el.style.setProperty('--rot', `${Math.atan2(to.y - fx.y, to.x - fx.x)}rad`);
+    fxRoot.appendChild(el);
+    setTimeout(() => el.remove(), 420);
+  }
+
+  /** Rare drop in 2D: a tall gold/violet beam rises over the drop's card for ~4 s. */
+  function playBeam2D(anchor: string) {
+    const fxRoot = fxRootRef.current;
+    const at = cardCenter(anchor, 0.9) ?? cardCenter(PLAYER_KEY, 0.9);
+    if (!fxRoot || !at) return;
+    const el = document.createElement('div');
+    el.className = 'beam2d';
+    el.style.left = `${at.x}px`;
+    el.style.height = `${Math.max(40, at.y)}px`;
+    fxRoot.appendChild(el);
+    setTimeout(() => el.remove(), 4100);
+  }
+
   // No walking in 2D: the player is "there" as soon as a target / node is chosen.
   const onArrive = props.onArrive;
   const spot = props.activity?.spot;
@@ -129,9 +175,11 @@ export default function Viewport2D(props: ViewportProps) {
   const resources = props.onResource ? resourcesFor(props.zone) : [];
   const gates = props.onGate ? getZoneGates(props.zone) : [];
   const npcs = props.onNpc ? getZoneNpcs(props.zone) : [];
+  const stations = props.onStation ? getZoneStations(props.zone) : [];
+  const loot = props.groundLoot ?? [];
   const monsters = props.entities.filter((e) => e.kind === 'monster');
   const allies = props.entities.filter((e) => e.kind === 'ally');
-  const weapon = props.player.gear.weapon ? TIER_INFO[props.player.gear.weapon].color : '#8a8a8a';
+  const weapon = props.player.gear.bow ?? (props.player.gear.weapon ? TIER_INFO[props.player.gear.weapon].color : '#8a8a8a');
   anim.current.clear();
 
   const hpBar = (hp: number, max: number) => (
@@ -204,6 +252,38 @@ export default function Viewport2D(props: ViewportProps) {
           {gates.filter((g) => g.side === 'east').map((g) => (
             <button key={g.id} className="gate-label min-h-[44px]" onClick={() => props.onGate?.(g.id)} aria-label={`Travel to ${g.label}`} data-testid="gate-2d">
               {gateLabel(g)}
+            </button>
+          ))}
+        </div>
+      )}
+      {(stations.length > 0 || loot.length > 0) && (
+        <div className="flex justify-center gap-1.5 px-2 flex-wrap">
+          {stations.map((st) => (
+            <button
+              key={st.key}
+              className="flex items-center gap-1 rounded-md px-2 py-1 min-h-[44px] text-[11px] bg-black/40 border border-[#ff8a30]/60 text-parch"
+              onClick={() => props.onStation?.(st.kind)}
+              aria-label={`Use the ${st.label}`}
+              data-testid={`station-2d-${st.kind}`}
+            >
+              <span aria-hidden>{st.kind === 'furnace' ? '\u{1F525}' : '\u2692\uFE0F'}</span>
+              {st.label}
+            </button>
+          ))}
+          {loot.map((l) => (
+            <button
+              key={l.key}
+              ref={(el) => {
+                if (el) cardRefs.current.set(l.key, el);
+                else cardRefs.current.delete(l.key);
+              }}
+              className={`flex items-center gap-1 rounded-md px-2 py-1 min-h-[44px] max-w-[46%] text-[11px] text-left bg-black/45 border ${l.rare ? 'loot-card-rare text-[#e8d0ff]' : 'border-gold/50 text-gold'}`}
+              onClick={() => props.onLoot?.(l.key)}
+              aria-label={`Pick up ${l.label}`}
+              data-testid="loot-2d"
+            >
+              <span aria-hidden>{l.rare ? '\u2728' : '\u{1F4B0}'}</span>
+              <span className="truncate">{l.label}</span>
             </button>
           ))}
         </div>

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { countItem, freeSlots, INVENTORY_SIZE } from '../../engine/inventory.ts';
-import { getItem } from '../../engine/items.ts';
+import { getItem, TIER_INFO, TIERS, type TierId } from '../../engine/items.ts';
+import { canForge, canSmelt, FORGE_RECIPES, metalName, SMELT_RECIPES, type ForgeRecipe, type SmeltRecipe } from '../../engine/smithing.ts';
 import { level, playerCombatLevel, totalLevel } from '../../engine/player.ts';
 import {
   bestPickaxe, burnChance, FISHING_SPOTS, gatherChance, ORE_ROCKS, PICKAXE_IDS, pickaxeHint, RECIPES, skillTickMs, TREES, type GatherNode,
@@ -15,7 +16,7 @@ import { Bar, Panel } from '../ui.tsx';
 import { ChatBox } from './CombatTab.tsx';
 
 const SKILL_COLORS: Record<SkillId, string> = {
-  magic: '#7c6cf0',
+  magic: '#7c6cf0', smithing: '#a8743a', ranged: '#5f8a3a',
   attack: '#b83227', strength: '#3b8a3e', defence: '#2968b8', hitpoints: '#c84a6a', woodcutting: '#7a5a32', fishing: '#4a8ac8', cooking: '#c86a2a', mining: '#8a8a9a',
 };
 
@@ -73,11 +74,148 @@ function Leaderboard({ session }: { session: Session }) {
   );
 }
 
-export default function SkillsTab({ game, session }: { game: GameApi; session: Session }) {
+type SkillPanel = 'woodcutting' | 'fishing' | 'mining' | 'cooking' | 'smithing';
+const PANELS: SkillPanel[] = ['woodcutting', 'fishing', 'mining', 'cooking', 'smithing'];
+
+/** Open the Skills tab at a panel (e.g. the furnace / anvil open Smithing ▸ Smelt / Forge). */
+export interface SkillsView {
+  panel: 'smithing';
+  section: 'smelt' | 'forge';
+  nonce: number;
+}
+
+const PIECE_LABEL: Record<ForgeRecipe['piece'], string> = { weapon: 'Weapon', helm: 'Helm', shield: 'Shield', body: 'Body', legs: 'Legs', pickaxe: 'Pickaxe' };
+
+/** "+12 Att · +9 Str · +4 Def" or "1.6x mining speed". */
+function statPreview(id: string): string {
+  const d = getItem(id);
+  if (d.speed) return `${d.speed}x mining speed`;
+  const b = d.bonuses;
+  if (!b) return '';
+  return [b.att ? `+${b.att} Att` : '', b.str ? `+${b.str} Str` : '', b.def ? `+${b.def} Def` : ''].filter(Boolean).join(' \u00b7 ');
+}
+
+/**
+ * Smithing: Smelt Ores → Bars (furnace) and Forge Bars → Gear & Pickaxes (anvil, tier filter).
+ * Each row shows inputs with owned counts, Lv requirement and XP; actions repeat until out of materials.
+ */
+export function SmithingPanel({ game, initialSection = 'smelt' }: { game: GameApi; initialSection?: 'smelt' | 'forge' }) {
   const { player, activity } = game;
-  const [open, setOpen] = useState<'woodcutting' | 'fishing' | 'mining' | 'cooking'>('woodcutting');
+  const [section, setSection] = useState<'smelt' | 'forge'>(initialSection);
+  const lvl = level(player, 'smithing');
+  // Default the forge filter to the best tier the player can currently work.
+  const [tier, setTier] = useState<TierId>(() => [...TIERS].reverse().find((t) => lvl >= TIER_INFO[t].level) ?? 'bronze');
+  const active = (mode: 'smelt' | 'forge', id: string) => activity.type === 'smith' && activity.mode === mode && activity.recipeId === id;
+  const inputs = (list: { id: string; qty: number }[]) =>
+    list.map((it) => {
+      const have = countItem(player.inventory, it.id);
+      return (
+        <span key={it.id} className={`inline-flex items-center gap-0.5 mr-1.5 ${have >= it.qty ? 'text-parch' : 'text-crimson'}`}>
+          <ItemIcon id={it.id} size={14} />
+          {it.qty}× {getItem(it.id).name.replace(' Ore', '')} <span className="text-parch-dim">({have})</span>
+        </span>
+      );
+    });
+
+  const smeltRow = (r: SmeltRecipe) => {
+    const check = canSmelt(player, r.id);
+    const on = active('smelt', r.id);
+    const locked = lvl < r.level;
+    return (
+      <div key={r.id} className={`flex items-center gap-2 p-1.5 rounded border ${on ? 'border-gold bg-gold/10' : 'border-edge/60 bg-black/20'}`} data-testid={`smelt-${r.id}`}>
+        <ItemIcon id={r.id} size={30} />
+        <div className="flex-1 min-w-0">
+          <div className="text-sm truncate">{getItem(r.id).name}</div>
+          <div className="text-[10px] font-mono leading-snug">{inputs(r.inputs)}</div>
+          <div className="text-[10px] font-mono text-parch-dim">
+            <span className={locked ? 'text-crimson' : ''}>Lv {r.level}</span> · {r.xp} xp
+          </div>
+        </div>
+        <button
+          className={`btn min-h-[44px] min-w-[64px] text-xs ${on ? 'btn-red' : 'btn-gold'}`}
+          disabled={!on && !check.ok}
+          title={check.ok ? undefined : check.reason}
+          onClick={() => (on ? game.stopActivity() : game.smelt(r.id))}
+        >
+          {on ? 'Stop' : 'Smelt'}
+        </button>
+      </div>
+    );
+  };
+
+  const forgeRow = (r: ForgeRecipe) => {
+    const check = canForge(player, r.id);
+    const on = active('forge', r.id);
+    const locked = lvl < r.level;
+    return (
+      <div key={r.id} className={`flex items-center gap-2 p-1.5 rounded border ${on ? 'border-gold bg-gold/10' : 'border-edge/60 bg-black/20'}`} data-testid={`forge-${r.id}`}>
+        <ItemIcon id={r.id} size={30} />
+        <div className="flex-1 min-w-0">
+          <div className="text-sm truncate">
+            {getItem(r.id).name} <span className="text-[10px] text-parch-dim">{PIECE_LABEL[r.piece]}</span>
+          </div>
+          <div className="text-[10px] font-mono leading-snug">{inputs([{ id: r.bar, qty: r.bars }])}</div>
+          <div className="text-[10px] font-mono text-parch-dim truncate">
+            <span className={locked ? 'text-crimson' : ''}>Lv {r.level}</span> · {r.xp} xp · <span className="text-heal">{statPreview(r.id)}</span>
+          </div>
+        </div>
+        <button
+          className={`btn min-h-[44px] min-w-[64px] text-xs ${on ? 'btn-red' : 'btn-gold'}`}
+          disabled={!on && !check.ok}
+          title={check.ok ? undefined : check.reason}
+          onClick={() => (on ? game.stopActivity() : game.forge(r.id))}
+        >
+          {on ? 'Stop' : 'Forge'}
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <Panel title={`Smithing · Lv ${lvl}`} right={<span className="text-[10px] text-parch-dim">Borin&apos;s furnace &amp; anvil</span>}>
+      <div className="grid grid-cols-2 gap-1.5 mb-2" role="tablist">
+        <button className={`btn min-h-[44px] text-xs ${section === 'smelt' ? 'btn-active' : ''}`} aria-pressed={section === 'smelt'} onClick={() => setSection('smelt')}>
+          🔥 Smelt Ores → Bars
+        </button>
+        <button className={`btn min-h-[44px] text-xs ${section === 'forge' ? 'btn-active' : ''}`} aria-pressed={section === 'forge'} onClick={() => setSection('forge')}>
+          ⚒️ Forge Gear
+        </button>
+      </div>
+      {section === 'smelt' ? (
+        <div className="flex flex-col gap-1.5" data-testid="smelt-section">
+          {SMELT_RECIPES.map(smeltRow)}
+        </div>
+      ) : (
+        <div data-testid="forge-section">
+          <div className="grid grid-cols-6 gap-1 mb-2">
+            {TIERS.map((t) => (
+              <button
+                key={t}
+                className={`btn min-h-[44px] px-0 text-[10px] ${tier === t ? 'btn-active' : ''}`}
+                aria-pressed={tier === t}
+                onClick={() => setTier(t)}
+              >
+                {metalName(t)}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-col gap-1.5">{FORGE_RECIPES.filter((r) => r.tier === tier).map(forgeRow)}</div>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+export default function SkillsTab({ game, session, initialView }: { game: GameApi; session: Session; initialView?: SkillsView }) {
+  const { player, activity } = game;
+  const [open, setOpen] = useState<SkillPanel>(initialView?.panel ?? 'woodcutting');
+  const smithRef = useRef<HTMLDivElement>(null);
+  // Opened from the furnace / anvil: bring the Smithing panel into view.
+  useEffect(() => {
+    if (initialView) smithRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  }, [initialView]);
   const pick = bestPickaxe(player);
-  const busy = activity.type === 'gather' || activity.type === 'cook';
+  const busy = activity.type === 'gather' || activity.type === 'cook' || activity.type === 'smith';
 
   const nodeButton = (n: GatherNode) => {
     const lvl = level(player, n.skill);
@@ -136,9 +274,9 @@ export default function SkillsTab({ game, session }: { game: GameApi; session: S
         </div>
       </Panel>
 
-      <div className="grid grid-cols-4 gap-1.5">
-        {(['woodcutting', 'fishing', 'mining', 'cooking'] as const).map((k) => (
-          <button key={k} className={`btn text-xs px-1 ${open === k ? 'btn-active' : ''}`} onClick={() => setOpen(k)}>
+      <div className="grid grid-cols-5 gap-1" ref={smithRef}>
+        {PANELS.map((k) => (
+          <button key={k} className={`btn min-h-[44px] text-[10px] px-0.5 ${open === k ? 'btn-active' : ''}`} aria-pressed={open === k} onClick={() => setOpen(k)}>
             {SKILL_NAMES[k]}
           </button>
         ))}
@@ -149,7 +287,11 @@ export default function SkillsTab({ game, session }: { game: GameApi; session: S
           <div className="flex items-center gap-2">
             <div className="flex-1">
               <div className="text-sm mb-1">
-                {activity.type === 'gather' ? (activity.nodeId.endsWith('_rock') ? 'Mining…' : 'Gathering…') : `Cooking ${getItem((activity as { rawId: string }).rawId).name}…`}
+                {activity.type === 'gather'
+                  ? (activity.nodeId.endsWith('_rock') ? 'Mining…' : 'Gathering…')
+                  : activity.type === 'smith'
+                    ? `${activity.mode === 'smelt' ? 'Smelting' : 'Forging'} ${getItem(activity.recipeId).name}…`
+                    : activity.type === 'cook' ? `Cooking ${getItem(activity.rawId).name}…` : null}
                 <span className="text-parch-dim text-xs ml-2 font-mono">
                   Bag {INVENTORY_SIZE - freeSlots(player.inventory)}/{INVENTORY_SIZE}
                 </span>
@@ -163,6 +305,7 @@ export default function SkillsTab({ game, session }: { game: GameApi; session: S
         </Panel>
       )}
 
+      {open === 'smithing' && <SmithingPanel game={game} initialSection={initialView?.section} />}
       {open === 'woodcutting' && (
         <Panel title={`Woodcutting · Lv ${level(player, 'woodcutting')}`}>
           <div className="flex flex-col gap-1.5">{TREES.map(nodeButton)}</div>

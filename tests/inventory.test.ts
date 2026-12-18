@@ -13,7 +13,7 @@ import {
   usedSlots,
   type Inventory,
 } from '../src/engine/inventory.ts';
-import { SHOP_STOCK, addToBank, buy, canEquip, deposit, depositInventory, equip, grantPQLoot, sell, unequip, withdraw } from '../src/engine/economy.ts';
+import { SHOP_STOCK, addToBank, buy, canEquip, deposit, depositInventory, equip, grantPQLoot, pickupLoot, sell, unequip, withdraw } from '../src/engine/economy.ts';
 import { EQUIP_SLOTS, ITEM_LIST, SELL_RATIO, getItem, isItem, sellPrice, type EquipSlot } from '../src/engine/items.ts';
 import { HITPOINTS_START_XP, SKILLS, xpForLevel, type SkillId } from '../src/engine/xp.ts';
 import { MAX_GP, MAX_XP, maxHp, newPlayer, sanitizePlayer, STARTER_GP, type Player } from '../src/engine/player.ts';
@@ -783,4 +783,33 @@ it('swaps staves without duplicating equipment or keeping excess mana', () => {
   expect(back.inventory).toEqual(p.inventory);
   expect(back.equipment).toEqual(p.equipment);
   expect(back.mana).toBe(12);
+});
+
+describe('pickupLoot (v4 ground loot) — anti-dupe', () => {
+  it('moves exactly what fits from the pile to the bag; picked + left always equals the pile', () => {
+    const base = newPlayer('Picker', 0);
+    base.inventory = emptyInventory();
+    for (let i = 0; i < 26; i++) base.inventory[i] = { id: 'logs', qty: 1 };
+    const pile = [{ id: 'bones', qty: 3 }, { id: 'cowhide', qty: 2 }, { id: 'feathers', qty: 7 }];
+    const r = pickupLoot(base, pile);
+    // bones (stackable) take 1 slot, 1 cowhide takes the last slot; feathers & 1 cowhide stay down.
+    expect(r.picked).toEqual([{ id: 'bones', qty: 3 }, { id: 'cowhide', qty: 1 }]);
+    expect(r.left).toEqual([{ id: 'cowhide', qty: 1 }, { id: 'feathers', qty: 7 }]);
+    expect(countItem(r.player.inventory, 'bones')).toBe(3);
+    expect(countItem(r.player.inventory, 'cowhide')).toBe(1);
+    expect(base.inventory.filter(Boolean)).toHaveLength(26); // input untouched
+    // Picking up the leftovers with a full bag changes nothing.
+    const again = pickupLoot(r.player, r.left);
+    expect(again.picked).toEqual([]);
+    expect(again.player).toBe(r.player);
+    expect(again.left).toEqual(r.left);
+  });
+
+  it('ignores unknown ids and invalid quantities (never mints items)', () => {
+    const p = newPlayer('X', 0);
+    const r = pickupLoot(p, [{ id: 'nope', qty: 5 }, { id: 'bones', qty: -2 }, { id: 'bones', qty: 1.5 }, { id: 'bones', qty: Number.NaN }, { id: '__proto__', qty: 1 }]);
+    expect(r.picked).toEqual([]);
+    expect(r.left).toEqual([]);
+    expect(r.player).toBe(p);
+  });
 });

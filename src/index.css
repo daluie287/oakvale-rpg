@@ -272,8 +272,40 @@ button:disabled {
 @keyframes spell2d-fly { from { transform: translate(var(--dx), var(--dy)) scale(0.6); opacity: 1; } to { transform: translate(0, 0) scale(1.2); opacity: 0.2; } }
 @keyframes spell2d-burst { from { transform: scale(0.2); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
 @keyframes spell2d-strike { 0% { opacity: 0; } 15% { opacity: 1; } 100% { opacity: 0; } }
+/* v4: smithy station & ground-loot labels in 3D (44px touch targets, same look as gate labels). */
+.station-label, .loot-label {
+  pointer-events: auto; min-height: 44px; padding: 2px 8px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: 6px;
+  font: 700 11px/1.2 Georgia, serif; color: #fff2c8; white-space: nowrap; max-width: 46vw; overflow: hidden; text-overflow: ellipsis;
+  background: rgba(20, 14, 8, 0.6); border: 1px solid rgba(212, 168, 67, 0.6);
+  text-shadow: 1px 1px 0 #000;
+}
+.station-label { border-color: rgba(255, 138, 48, 0.75); }
+.loot-label-rare, .loot-card-rare { border-color: #c58cff !important; box-shadow: 0 0 10px rgba(197, 140, 255, 0.65); animation: rare-pulse 1.4s ease-in-out infinite; }
+@keyframes rare-pulse { 0%, 100% { box-shadow: 0 0 6px rgba(197, 140, 255, 0.45); } 50% { box-shadow: 0 0 16px rgba(255, 211, 106, 0.85); } }
+.minimap { box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55); }
+/* 2D fallback: arrow flight + rare-drop beam */
+.arrow2d {
+  position: absolute; width: 30px; height: 3px; margin: -1.5px 0 0 -30px; pointer-events: none; transform-origin: 100% 50%;
+  background: linear-gradient(90deg, #f2eee4 0 18%, #9a7448 18% 86%, #c8ccd2 86%);
+  animation: arrow2d-fly 0.24s linear forwards;
+}
+.arrow2d-hot { box-shadow: 0 0 6px #ffd24a; }
+@keyframes arrow2d-fly {
+  from { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 1; }
+  to { transform: translate(0, 0) rotate(var(--rot)); opacity: 0.9; }
+}
+.beam2d {
+  position: absolute; width: 26px; margin-left: -13px; top: 0; pointer-events: none; border-radius: 13px;
+  background: linear-gradient(0deg, rgba(255, 211, 106, 0.85), rgba(197, 140, 255, 0.55) 55%, transparent);
+  box-shadow: 0 0 18px rgba(197, 140, 255, 0.7);
+  animation: beam2d 4s ease-out forwards;
+}
+@keyframes beam2d { 0% { opacity: 0; transform: scaleX(0.2); } 10% { opacity: 1; transform: scaleX(1); } 80% { opacity: 0.9; } 100% { opacity: 0; transform: scaleX(0.4); } }
+.rare-banner { animation: levelup-glow 1.2s ease-in-out infinite, toast-in 0.3s ease-out; border-color: #c58cff; }
 @media (prefers-reduced-motion: reduce) {
-  .npc-marker, .spell2d, .spell2d-burst, .spell2d-bolt { animation: none; }
+  .npc-marker, .spell2d, .spell2d-burst, .spell2d-bolt, .arrow2d, .loot-label-rare, .loot-card-rare, .rare-banner { animation: none; }
+  .beam2d { animation: none; opacity: 0; }
   /* No sweep: a subtle static "cooling down" dim, unmounted by SpellBar when the cooldown ends. */
   .spell-cd { animation: none; transform: none; background: rgba(0, 0, 0, 0.28); }
 }

@@ -2,7 +2,7 @@ import { recordQuestEvent } from './quests.ts';
 import { TICK_MS } from './combat.ts';
 import { addItem, capacityFor, countItem, MAX_SAFE_QUANTITY, removeItem } from './inventory.ts';
 import { EQUIP_SLOTS, getItem, isItem, PICKAXE_INFO, type ItemDef } from './items.ts';
-import { grantXp, level, type Player } from './player.ts';
+import { grantXp, level, rareDropBonus, type Player } from './player.ts';
 import type { Rng } from './rng.ts';
 import type { SkillId } from './xp.ts';
 
@@ -134,6 +134,31 @@ export function gatherChance(skillLevel: number, node: GatherNode): number {
   return Math.min(0.95, node.base + (skillLevel - node.level) * 0.02);
 }
 
+/** Base chance of a bonus uncut gem on each successful ore mined (boosted by rare-drop bonuses). */
+export const GEM_CHANCE = 0.05;
+/** Which gem: cumulative weights (sapphire 50%, emerald 30%, ruby 15%, diamond 5%). */
+export const GEM_TABLE: { id: string; weight: number }[] = [
+  { id: 'uncut_sapphire', weight: 0.5 },
+  { id: 'uncut_emerald', weight: 0.3 },
+  { id: 'uncut_ruby', weight: 0.15 },
+  { id: 'uncut_diamond', weight: 0.05 },
+];
+
+export function gemChance(p: Player): number {
+  return Math.min(1, GEM_CHANCE * (1 + rareDropBonus(p)));
+}
+
+/** Roll the bonus gem for one successful mine (null = none). Consumes 1 rng value, +1 on a hit. */
+export function rollGem(p: Player, rng: Rng): string | null {
+  if (rng() >= gemChance(p)) return null;
+  let r = rng();
+  for (const g of GEM_TABLE) {
+    if (r < g.weight) return g.id;
+    r -= g.weight;
+  }
+  return GEM_TABLE[GEM_TABLE.length - 1].id;
+}
+
 export interface SkillResult {
   player: Player;
   ok: boolean;
@@ -142,6 +167,8 @@ export interface SkillResult {
   xp?: number;
   levelUp?: { skill: SkillId; level: number } | null;
   stop?: boolean;
+  /** Bonus uncut gem found while mining (already added to the bag). */
+  gem?: string;
 }
 
 export function gather(p: Player, nodeId: string, rng: Rng): SkillResult {
@@ -156,17 +183,31 @@ export function gather(p: Player, nodeId: string, rng: Rng): SkillResult {
   if (rng() >= gatherChance(lvl, node)) {
     return { player: p, ok: true, success: false, message: ATTEMPT_MSG[node.skill] };
   }
-  const inv = addItem(p.inventory, node.product, 1).inv;
+  let inv = addItem(p.inventory, node.product, 1).inv;
+  // Mining: small chance of a bonus uncut gem (kept only if the bag has room for it).
+  let gem: string | undefined;
+  if (node.skill === 'mining') {
+    const g = rollGem(p, rng);
+    if (g) {
+      const added = addItem(inv, g, 1);
+      if (added.added > 0) {
+        inv = added.inv;
+        gem = g;
+      }
+    }
+  }
   const statKey = STAT_KEY[node.skill];
   const stats = { ...p.stats, [statKey]: Math.min(MAX_SAFE_QUANTITY, p.stats[statKey] + 1) };
   const r = grantXp({ ...p, inventory: inv, stats }, node.skill, node.xp);
+  const found = gem ? ` You find an ${getItem(gem).name}!` : '';
   return {
     player: node.skill === 'mining' ? recordQuestEvent(r.player, { kind: 'mine', itemId: node.product }) : r.player,
     ok: true,
     success: true,
     xp: node.xp,
     levelUp: r.levelUp ? { skill: node.skill, level: r.levelUp } : null,
-    message: node.skill === 'mining' ? `You manage to mine some ${getItem(node.product).name.toLowerCase()}.` : `You get some ${getItem(node.product).name.toLowerCase()}.`,
+    ...(gem ? { gem } : {}),
+    message: node.skill === 'mining' ? `You manage to mine some ${getItem(node.product).name.toLowerCase()}.${found}` : `You get some ${getItem(node.product).name.toLowerCase()}.`,
   };
 }
 

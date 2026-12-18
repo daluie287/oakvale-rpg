@@ -283,6 +283,8 @@ const PQ_TABLE: { id: string; chance: number; min: number; max: number }[] = [
   { id: 'mithril_body', chance: 0.15, min: 1, max: 1 },
   { id: 'adamant_weapon', chance: 0.1, min: 1, max: 1 },
   { id: 'rune_helm', chance: 0.04, min: 1, max: 1 },
+  // v4 chase drop from King Grimgor's vault.
+  { id: 'ring_of_fortune', chance: 0.03, min: 1, max: 1 },
 ];
 
 export function rollPQLoot(rng: Rng): PQLoot {

@@ -612,3 +612,79 @@ export function pathStrip(x0: number, z0: number, x1: number, z1: number, width:
   m.receiveShadow = true;
   return { mesh: m, geo };
 }
+
+// ------------------------------------------------------------------ smithy stations
+
+/** A built smithing station (furnace / anvil): `root` is raycast for taps; `glow` pulses (furnace embers). */
+export interface StationVisual {
+  kind: 'furnace' | 'anvil';
+  key: string;
+  root: THREE.Group;
+  /** World height of the floating label anchor. */
+  height: number;
+  /** Warm parts whose scale pulses (ember mouth / hot ingot). */
+  glow: THREE.Object3D[];
+}
+
+/**
+ * Sculpted stone furnace: rough stone base, a tapering chimney with a capstone, an arched mouth
+ * full of glowing embers and a soft additive heat halo. Only the chimney stack casts a shadow
+ * (one caster), everything else is shadow-free.
+ */
+export function furnace(): { root: THREE.Group; glow: THREE.Object3D[] } {
+  const g = new THREE.Group();
+  const stone = lmat('#8a7e70', stoneTexture(true));
+  const dark = lmat('#4a423a', stoneTexture(false));
+  g.add(mesh(box(1.5, 0.95, 1.3), stone, 0, 0.475, 0));
+  g.add(mesh(box(1.62, 0.12, 1.42), dark, 0, 0.98, 0));
+  g.add(caster(mesh(taper(0.42, 0.55, 1.9, 8), stone, 0.15, 1.95, -0.15)));
+  g.add(mesh(cyl(0.5, 0.48, 0.16, 8), dark, 0.15, 2.95, -0.15));
+  // arched ember mouth on the front (+z)
+  g.add(mesh(box(0.66, 0.5, 0.08), basic('#1a0e08'), 0, 0.42, 0.62));
+  const arch = mesh(cyl(0.33, 0.33, 0.08, 12), basic('#1a0e08'), 0, 0.67, 0.62);
+  arch.rotation.x = Math.PI / 2;
+  g.add(arch);
+  const embers = new THREE.Group();
+  embers.position.set(0, 0.34, 0.6);
+  embers.add(mesh(sphere(0.22, 10, 8), basic('#ff7a1e')));
+  embers.children[0].scale.set(1.3, 0.55, 0.4);
+  for (const [x, y] of [[-0.14, 0.06], [0.12, 0.08], [0, 0.16]] as const) embers.add(mesh(sphere(0.07, 8, 6), basic('#ffd27a'), x, y, 0.06));
+  g.add(embers);
+  const halo = new THREE.Group();
+  halo.position.set(0, 0.5, 0.75);
+  const haloMesh = mesh(sphere(0.5, 12, 8), basic('#ff8a30', 0.22));
+  haloMesh.scale.set(1.1, 0.8, 0.5);
+  halo.add(haloMesh);
+  g.add(halo);
+  // coal heap and bellows on the side
+  const coal = lmat('#222020', stoneTexture(false));
+  for (const [x, z, r] of [[-0.95, 0.5, 0.14], [-1.05, 0.72, 0.11], [-0.82, 0.74, 0.1]] as const) g.add(mesh(boulderGeo(r, 2), coal, x, r * 0.7, z));
+  const bellows = new THREE.Group();
+  bellows.position.set(0.95, 0.5, 0.2);
+  bellows.add(mesh(box(0.34, 0.12, 0.5), lmat('#6a4426', barkTexture()), 0, 0, 0));
+  bellows.add(mesh(cone(0.05, 0.3, 6), mat('#4a4a50'), 0, 0, -0.38).rotateX(-Math.PI / 2));
+  g.add(bellows);
+  return { root: g, glow: [embers, halo] };
+}
+
+/** Heavy iron anvil on an oak stump, with a hammer resting on it and a glowing hot ingot. */
+export function anvilStation(): { root: THREE.Group; glow: THREE.Object3D[] } {
+  const g = new THREE.Group();
+  const iron = lmat('#3e4046');
+  const ironHi = mat('#55585f');
+  g.add(mesh(taper(0.32, 0.4, 0.5, 10), lmat('#6a4a2a', barkTexture()), 0, 0.25, 0));
+  g.add(mesh(box(0.3, 0.2, 0.26), iron, 0, 0.6, 0));
+  g.add(mesh(box(0.72, 0.16, 0.32), ironHi, 0.05, 0.78, 0));
+  const horn = mesh(cone(0.13, 0.36, 8), iron, -0.48, 0.78, 0);
+  horn.rotation.z = Math.PI / 2;
+  g.add(horn);
+  const hammer = new THREE.Group();
+  hammer.position.set(0.18, 0.9, 0.05);
+  hammer.rotation.y = 0.6;
+  hammer.add(mesh(cyl(0.025, 0.025, 0.5, 6), lmat('#4a2e16'), 0.12, 0, 0).rotateZ(Math.PI / 2));
+  hammer.add(mesh(box(0.1, 0.1, 0.18), ironHi, -0.12, 0.02, 0));
+  g.add(hammer);
+  const ingot = mesh(box(0.2, 0.05, 0.08), basic('#ff8a30'), -0.12, 0.88, 0.04);
+  g.add(ingot);
+  return { root: g, glow: [ingot] };
+}

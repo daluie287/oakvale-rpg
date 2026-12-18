@@ -166,6 +166,44 @@ function glyph(icon: IconId, c: string): ReactNode {
           <path d="M5 11 Q14 4 26 6" fill="none" stroke={l} strokeWidth={1} />
         </g>
       );
+    case 'bar':
+      return (
+        <g {...stroke}>
+          <path d="M4 20 L10 12 L28 12 L22 20 Z" fill={l} />
+          <path d="M4 20 L22 20 L22 26 L4 26 Z" fill={c} />
+          <path d="M22 20 L28 12 L28 18 L22 26 Z" fill={d} />
+          <path d="M8 17 L24 17" stroke={shade(c, 70)} strokeWidth={1} />
+        </g>
+      );
+    case 'bow':
+      return (
+        <g {...stroke}>
+          <path d="M8 4 Q28 8 26 26" fill="none" stroke="#120e0a" strokeWidth={4} strokeLinecap="round" />
+          <path d="M8 4 Q28 8 26 26" fill="none" stroke={c} strokeWidth={2.4} strokeLinecap="round" />
+          <path d="M8 4 L26 26" stroke="#e8dcc8" strokeWidth={0.8} />
+          <path d="M5 23 L19 13" stroke="#8a6238" strokeWidth={1.6} />
+          <path d="M19 13 L17 12 L21 11 L20 15 Z" fill="#c3c7cc" strokeWidth={0.6} />
+        </g>
+      );
+    case 'amulet':
+      return (
+        <g {...stroke}>
+          <path d="M8 4 Q16 18 24 4" fill="none" stroke="#120e0a" strokeWidth={2.6} />
+          <path d="M8 4 Q16 18 24 4" fill="none" stroke={c} strokeWidth={1.4} />
+          <circle cx={16} cy={21} r={6} fill={c} />
+          <circle cx={16} cy={21} r={3} fill="#2a6e7c" />
+          <circle cx={15} cy={20} r={1} fill={l} strokeWidth={0} />
+        </g>
+      );
+    case 'ring':
+      return (
+        <g {...stroke}>
+          <ellipse cx={16} cy={20} rx={9} ry={7} fill="none" stroke="#120e0a" strokeWidth={4} />
+          <ellipse cx={16} cy={20} rx={9} ry={7} fill="none" stroke="#d4a843" strokeWidth={2.4} />
+          <path d="M11 10 L16 5 L21 10 L16 15 Z" fill={c} />
+          <path d="M13 10 L16 7 L19 10" fill="none" stroke={l} strokeWidth={0.8} />
+        </g>
+      );
     case 'coins':
       return (
         <g {...stroke}>
@@ -299,7 +337,7 @@ export function AdventurerGlyph({ color = '#3a5a8a', weapon = '#b0763a', size = 
   );
 }
 
-type UiIconName = 'sword' | 'skills' | 'bag' | 'gear' | 'party' | 'settings' | 'camera' | 'cube' | 'flat' | 'trophy' | 'wifi' | 'offline' | 'run' | 'heart' | 'close';
+type UiIconName = 'sword' | 'skills' | 'bag' | 'gear' | 'party' | 'settings' | 'camera' | 'cube' | 'flat' | 'trophy' | 'wifi' | 'offline' | 'run' | 'heart' | 'close' | 'sound' | 'mute';
 
 export function UiIcon({ name, size = 22 }: { name: UiIconName; size?: number }) {
   const p = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
@@ -330,6 +368,8 @@ export function UiIcon({ name, size = 22 }: { name: UiIconName; size?: number })
     run: <path {...p} d="M13 4 A2 2 0 1 0 13 4.01 M7 21 L10 15 L13 17 L14 22 M6 12 L9 9 L13 9 L16 13 L19 13 M10 15 L11 10" />,
     heart: <path {...p} d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21.2l8.8-8.8a5.5 5.5 0 0 0 0-7.8z" />,
     close: <path {...p} d="M6 6 L18 18 M18 6 L6 18" />,
+    sound: <path {...p} d="M4 9 H8 L13 5 V19 L8 15 H4 Z M16.5 8.5 A5 5 0 0 1 16.5 15.5 M19 6 A8.5 8.5 0 0 1 19 18" />,
+    mute: <path {...p} d="M4 9 H8 L13 5 V19 L8 15 H4 Z M17 9.5 L22 14.5 M22 9.5 L17 14.5" />,
   };
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>

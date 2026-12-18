@@ -1,6 +1,6 @@
-export const SKILLS = ['attack', 'strength', 'defence', 'hitpoints', 'woodcutting', 'fishing', 'cooking', 'mining', 'magic'] as const;
+export const SKILLS = ['attack', 'strength', 'defence', 'hitpoints', 'woodcutting', 'fishing', 'cooking', 'mining', 'magic', 'smithing', 'ranged'] as const;
 export type SkillId = (typeof SKILLS)[number];
-export const COMBAT_SKILLS: SkillId[] = ['attack', 'strength', 'defence', 'hitpoints', 'magic'];
+export const COMBAT_SKILLS: SkillId[] = ['attack', 'strength', 'defence', 'hitpoints', 'magic', 'ranged'];
 
 export const SKILL_NAMES: Record<SkillId, string> = {
   attack: 'Attack',
@@ -12,6 +12,8 @@ export const SKILL_NAMES: Record<SkillId, string> = {
   cooking: 'Cooking',
   mining: 'Mining',
   magic: 'Magic',
+  smithing: 'Smithing',
+  ranged: 'Ranged',
 };
 
 export const SKILL_SHORT: Record<SkillId, string> = {
@@ -24,6 +26,8 @@ export const SKILL_SHORT: Record<SkillId, string> = {
   cooking: 'Cook',
   mining: 'Mine',
   magic: 'Mag',
+  smithing: 'Smith',
+  ranged: 'Rng',
 };
 
 export const MAX_LEVEL = 99;
@@ -63,8 +67,12 @@ export function levelProgress(xp: number): number {
 
 export const HITPOINTS_START_XP = xpForLevel(10);
 
-export function combatLevel(attack: number, strength: number, defence: number, hitpoints: number, magic = 1): number {
+/**
+ * Classic combat level: 0.25 × (Defence + Hitpoints) + 0.325 × the best of melee (Attack + Strength),
+ * Magic × 1.5 or Ranged × 1.5.
+ */
+export function combatLevel(attack: number, strength: number, defence: number, hitpoints: number, magic = 1, ranged = 1): number {
   const base = 0.25 * (defence + hitpoints);
-  const offence = 0.325 * Math.max(attack + strength, Math.floor(magic * 1.5));
+  const offence = 0.325 * Math.max(attack + strength, Math.floor(magic * 1.5), Math.floor(ranged * 1.5));
   return Math.floor(base + offence);
 }

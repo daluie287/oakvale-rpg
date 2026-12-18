@@ -272,8 +272,8 @@ describe('World tab (2D fallback) integration', () => {
   it('renders NPC cards with ! badges and gate buttons; talking opens the sheet, accepting updates the marker', () => {
     const { onNavigate } = mount(mage());
     const npcs = [...document.querySelectorAll('[data-testid="npc-2d"]')];
-    expect(npcs.map((n) => n.getAttribute('aria-label'))).toEqual(['Talk to Elder Rowan', 'Talk to Blacksmith Borin', 'Talk to Banker Maren']);
-    expect(npcs.map((n) => n.querySelector('[data-marker]')?.getAttribute('data-marker') ?? null)).toEqual(['available', 'available', null]);
+    expect(npcs.map((n) => n.getAttribute('aria-label'))).toEqual(['Talk to Elder Rowan', 'Talk to Blacksmith Borin', 'Talk to Banker Maren', 'Talk to Master Thorne']);
+    expect(npcs.map((n) => n.querySelector('[data-marker]')?.getAttribute('data-marker') ?? null)).toEqual(['available', 'available', null, null]);
     expect([...document.querySelectorAll('[data-testid="gate-2d"]')].map((g) => g.textContent)).toEqual(['\u2192 Goblin Woods']);
     click(npcs[0]);
     expect(game.activeNpcId).toBe('rowan');

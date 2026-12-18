@@ -7,9 +7,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   combatTick, eatAt, flee as engineFlee, startEncounter, STYLE_INFO, TICK_MS, type CombatEvent, type Encounter,
 } from '../engine/combat.ts';
+import { pickupLoot } from '../engine/economy.ts';
 import { getItem, TIER_INFO, type TierId } from '../engine/items.ts';
 import { getMonster, ZONE_MAP, type ZoneId } from '../engine/monsters.ts';
 import { level, maxHp, type Player } from '../engine/player.ts';
+import { assignSlayerTask, buySlayerReward } from '../engine/slayer.ts';
+import { canForge, canSmelt, forgeOnce, FORGE_MAP, smeltOnce, SMELT_MAP } from '../engine/smithing.ts';
 import { bestPickaxe, cook, gather, GATHER_NODES, isGatherNode, pickaxeHint, RECIPE_MAP, skillTickMs } from '../engine/skilling.ts';
 import { canCastSpell, castEncounterSpell, regenMana, SPELL_MAP, type SpellId } from '../engine/magic.ts';
 import {
@@ -17,10 +20,12 @@ import {
   QUESTS, recordQuestEvent, type QuestId,
 } from '../engine/quests.ts';
 import { SKILLS, SKILL_NAMES, SKILL_SHORT, type SkillId } from '../engine/xp.ts';
-import { makeFx, type FxEvent, type SpellVfx } from '../world/fx.ts';
+import { makeFx, type ArrowVfx, type FxEvent, type LootBeamVfx, type SpellVfx } from '../world/fx.ts';
 import { PLAYER_KEY } from '../world/constants.ts';
 import type { GearTints } from '../world/characters.ts';
-import { getZoneGates, ZONE_NPCS, type NpcId, findResource, resourcesFor } from '../world/navigation.ts';
+import {
+  BOSS_SLOT, getZoneGates, MONSTER_SLOTS, ZONE_NPCS, type NpcId, type Vec2, findResource, resourcesFor,
+} from '../world/navigation.ts';
 
 export interface Toast {
   id: number;
@@ -47,7 +52,27 @@ export type Activity =
   | { type: 'combat' }
   /** `spot` = the world resource key (`res:<zone>:<node>`) the player works at, if any. */
   | { type: 'gather'; nodeId: string; spot?: string }
-  | { type: 'cook'; rawId: string };
+  | { type: 'cook'; rawId: string }
+  /** Smithing at the furnace (`smelt`, recipe = bar id) or anvil (`forge`, recipe = product id). */
+  | { type: 'smith'; mode: 'smelt' | 'forge'; recipeId: string };
+
+/** A pile of drops left on the ground (auto-loot off). Walk over / tap to pick it up. */
+export interface GroundLoot {
+  /** Anchor / picking key: `loot:<n>`. */
+  key: string;
+  zone: ZoneId;
+  pos: Vec2;
+  items: { id: string; qty: number }[];
+  /** Contains a chase drop (gets a loot beam). */
+  rare: boolean;
+  /** Date.now() after which the pile disappears. */
+  expiresAt: number;
+}
+
+/** Ground piles vanish after this long. */
+export const GROUND_LOOT_MS = 120_000;
+export const MAX_GROUND_LOOT = 24;
+export const isLootKey = (key: string) => key.startsWith('loot:');
 
 export const RESPAWN_MS = 4000;
 /**
@@ -75,6 +100,16 @@ function spawnsFor(zone: ZoneId): Spawn[] {
   return z.monsters.map((id, i) => ({ key: `${zone}-${i}-${id}`, monsterId: id, hp: getMonster(id).hp, dead: false, respawnAt: 0 }));
 }
 
+/** Where a spawn stands in the world (same slot assignment as SceneManager: bosses centre, others in order). */
+export function spawnPosition(zone: ZoneId, key: string): Vec2 {
+  let mi = 0;
+  for (const s of spawnsFor(zone)) {
+    const slot = getMonster(s.monsterId).boss ? BOSS_SLOT : MONSTER_SLOTS[mi++ % MONSTER_SLOTS.length];
+    if (s.key === key) return { x: slot[0], z: slot[1] };
+  }
+  return { x: 0, z: 0 };
+}
+
 export function gearTints(p: Player): GearTints {
   const t = (slot: keyof Player['equipment']) => {
     const id = p.equipment[slot];
@@ -83,6 +118,10 @@ export function gearTints(p: Player): GearTints {
   const tints: GearTints = { weapon: t('weapon'), shield: t('shield'), helm: t('helm'), body: t('body'), legs: t('legs'), pickaxe: bestPickaxe(p)?.tier };
   const weapon = p.equipment.weapon ? getItem(p.equipment.weapon) : null;
   if (weapon?.icon === 'staff') tints.staff = weapon.glow ?? weapon.color;
+  else if (weapon?.weaponStyle === 'ranged') {
+    tints.bow = weapon.color;
+    if (weapon.id === 'magic_bow') tints.bowGlow = '#6fe3ff';
+  }
   return tints;
 }
 
@@ -103,6 +142,10 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   const [spawnGateId, setSpawnGateId] = useState<string | null>(null);
   const [activeNpcId, setActiveNpcId] = useState<NpcId | null>(null);
   const [spellVfx, setSpellVfx] = useState<SpellVfx | null>(null);
+  const [arrowVfx, setArrowVfx] = useState<ArrowVfx | null>(null);
+  const [lootBeamVfx, setLootBeamVfx] = useState<LootBeamVfx | null>(null);
+  const [groundLoot, setGroundLootState] = useState<GroundLoot[]>([]);
+  const groundLootRef = useRef<GroundLoot[]>([]);
   /** `performance.now()` timestamp when the shared spell cooldown ends (0 = never cast). */
   const [spellCooldownUntil, setSpellCooldownUntil] = useState(0);
   const nextSpell = useRef(0);
@@ -196,6 +239,13 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     sceneActiveRef.current = active;
   }, []);
 
+  const updateGroundLoot = useCallback((fn: (g: GroundLoot[]) => GroundLoot[]) => {
+    const next = fn(groundLootRef.current);
+    if (next === groundLootRef.current) return;
+    groundLootRef.current = next;
+    setGroundLootState(next);
+  }, []);
+
   const updateSpawns = useCallback((fn: (s: Spawn[]) => Spawn[]) => {
     spawnsRef.current = fn(spawnsRef.current);
     setSpawns(spawnsRef.current);
@@ -234,10 +284,15 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
 
   const enterZone = useCallback(
     (z: ZoneId, entrance: string | null) => {
+      // Re-selecting the zone you're already in is a no-op (it must not wipe ground loot or the fight).
+      if (z === zoneRef.current) return;
       stopCombat();
       setActivity({ type: 'idle' });
       closeNpc();
       setSpellVfx(null);
+      setArrowVfx(null);
+      setLootBeamVfx(null);
+      updateGroundLoot(() => []);
       setSpawnGateId(entrance);
       setPlayer(p => recordQuestEvent(p, { kind: 'visit', zone: z, viaGate: entrance !== null }));
       zoneRef.current = z;
@@ -247,7 +302,7 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       setSpawns(s);
       message(`You travel to ${ZONE_MAP[z].name}.`);
     },
-    [stopCombat, message, setActivity, closeNpc, setPlayer],
+    [stopCombat, message, setActivity, closeNpc, setPlayer, updateGroundLoot],
   );
 
   const setZone = useCallback((z: ZoneId) => enterZone(z, null), [enterZone]);
@@ -298,6 +353,12 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
         switch (ev.kind) {
           case 'hit':
             if (ev.target === 'monster') {
+              if (ev.style === 'ranged') {
+                const fx = makeFx('arrow', PLAYER_KEY);
+                const arrow: ArrowVfx = { id: fx.id, from: PLAYER_KEY, targetKey: monsterKey, damage: ev.amount, hit: ev.amount > 0, relation: ev.relation };
+                setArrowVfx(arrow);
+                out.push({ ...fx, arrowVfx: arrow });
+              }
               out.push(makeFx('swing', PLAYER_KEY));
               out.push(makeFx(ev.amount > 0 ? 'hit' : 'miss', monsterKey, String(ev.amount)));
               if (ev.amount > 0) out.push(makeFx('hurt', monsterKey));
@@ -325,7 +386,39 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
             const parts = ev.items.map((i) => `${i.qty > 1 ? `${i.qty} \u00d7 ` : ''}${getItem(i.id).name}`);
             if (ev.gp > 0) parts.unshift(`${ev.gp} gp`);
             if (parts.length) toast(`Loot: ${parts.join(', ')}`, 'loot');
-            if (ev.lost.length) toast('Inventory full! Some loot was left behind.', 'bad');
+            if (ev.lost.length) toast('Inventory full! The rest of the loot dropped to the ground.', 'bad');
+            let pileKey: string | null = null;
+            if (ev.ground?.length) {
+              // Auto-loot off (or a full bag): leave a pile where the monster fell.
+              const ground = ev.ground;
+              const pile: GroundLoot = {
+                key: `loot:${uid++}`, zone: zoneRef.current, pos: spawnPosition(zoneRef.current, monsterKey),
+                items: ground, rare: ground.some((i) => getItem(i.id).rare), expiresAt: Date.now() + GROUND_LOOT_MS,
+              };
+              pileKey = pile.key;
+              updateGroundLoot((g) => [...g, pile].slice(-MAX_GROUND_LOOT));
+              message(`Your loot drops to the ground: ${ground.map((i) => getItem(i.id).name).join(', ')}.`);
+            }
+            for (const id of ev.rare ?? []) {
+              // The beam marks where the drop actually is: on its pile if it fell to the ground.
+              const anchor = pileKey && ev.ground?.some((i) => i.id === id) ? pileKey : monsterKey;
+              const fx = makeFx('lootBeam', anchor);
+              const beam: LootBeamVfx = { id: fx.id, anchor, itemId: id, rare: true };
+              setLootBeamVfx(beam);
+              out.push({ ...fx, lootBeam: beam });
+              toast(`Rare drop: ${getItem(id).name}!`, 'good');
+              message(`Rare drop! ${getItem(id).name}.`, '#d4a843');
+            }
+            break;
+          }
+          case 'slayer': {
+            const name = getMonster(ev.monsterId).name;
+            if (ev.completed) {
+              toast(`Slayer task complete! +${ev.points} Slayer Points, ${ev.gp} gp`, 'good');
+              message(`You have completed your Slayer task of ${ev.target} ${name}. Return to Master Thorne for another.`, '#d4a843');
+            } else {
+              message(`Slayer task: ${ev.killed} / ${ev.target} ${name}.`, '#c8a0a0');
+            }
             break;
           }
           case 'death':
@@ -340,7 +433,7 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       for (const [skill, amt] of xpBySkill) out.push(makeFx('xp', PLAYER_KEY, `+${Math.round(amt * 10) / 10} ${SKILL_SHORT[skill]}`));
       pushFx(out);
     },
-    [celebrate, message, pushFx, toast],
+    [celebrate, message, pushFx, toast, updateGroundLoot],
   );
 
   const applyCombat = useCallback((res: ReturnType<typeof combatTick>, key: string) => {
@@ -424,6 +517,26 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     const a = activityRef.current;
     const p = playerRef.current;
     let res;
+    if (a.type === 'smith') {
+      const r = a.mode === 'smelt' ? smeltOnce(p, a.recipeId) : forgeOnce(p, a.recipeId);
+      if (!r.ok) {
+        message(r.message, '#e07060');
+        toast(r.message, 'bad');
+        setActivity({ type: 'idle' });
+        return;
+      }
+      setPlayer(r.player);
+      pushFx([makeFx('xp', PLAYER_KEY, `+${r.xp} ${SKILL_SHORT.smithing}`), makeFx('loot', PLAYER_KEY, `+1 ${getItem(r.product!).name}`)]);
+      message(r.message);
+      if (r.levelUp) celebrate(r.levelUp.skill, r.levelUp.level);
+      // Stop cleanly once the next one can't be made (out of ore / bars).
+      const next = a.mode === 'smelt' ? canSmelt(r.player, a.recipeId) : canForge(r.player, a.recipeId);
+      if (!next.ok) {
+        message(next.reason ?? 'You stop smithing.', '#a89a84');
+        setActivity({ type: 'idle' });
+      }
+      return;
+    }
     if (a.type === 'gather') res = gather(p, a.nodeId, Math.random);
     else if (a.type === 'cook') res = cook(p, a.rawId, Math.random);
     else return;
@@ -434,6 +547,14 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       if (a.type === 'gather') {
         out.push(makeFx('loot', PLAYER_KEY, `+1 ${getItem(GATHER_NODES[a.nodeId].product).name}`));
         if (a.spot) out.push(makeFx('node', a.spot));
+        if (res.gem) {
+          const anchor = a.spot ?? PLAYER_KEY;
+          const fx = makeFx('lootBeam', anchor);
+          const beam: LootBeamVfx = { id: fx.id, anchor, itemId: res.gem, rare: true };
+          setLootBeamVfx(beam);
+          out.push({ ...fx, lootBeam: beam }, makeFx('loot', PLAYER_KEY, `+1 ${getItem(res.gem).name}`));
+          toast(`You found an ${getItem(res.gem).name}!`, 'good');
+        }
       }
       pushFx(out);
     } else if (a.type === 'gather' && a.spot && res.ok) {
@@ -506,14 +627,99 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     } else if (a.type !== 'idle') setActivity({ type: 'idle' });
   }, [stopCombat, setActivity, message]);
 
+  /** Start smelting bars (one per tick until out of ore). */
+  const smelt = useCallback(
+    (barId: string) => {
+      if (!Object.hasOwn(SMELT_MAP, barId)) return;
+      const c = canSmelt(playerRef.current, barId);
+      if (!c.ok) {
+        toast(c.reason ?? 'You can\u2019t smelt that.', 'bad');
+        return;
+      }
+      stopCombat();
+      setActivity({ type: 'smith', mode: 'smelt', recipeId: barId });
+      message(`You place the ore into the furnace to make ${getItem(barId).name.toLowerCase()}s.`);
+    },
+    [setActivity, stopCombat, toast, message],
+  );
+
+  /** Start forging an item from bars (one per tick until out of bars). */
+  const forge = useCallback(
+    (recipeId: string) => {
+      if (!Object.hasOwn(FORGE_MAP, recipeId)) return;
+      const c = canForge(playerRef.current, recipeId);
+      if (!c.ok) {
+        toast(c.reason ?? 'You can\u2019t forge that.', 'bad');
+        return;
+      }
+      stopCombat();
+      setActivity({ type: 'smith', mode: 'forge', recipeId });
+      message(`You start hammering at the anvil.`);
+    },
+    [setActivity, stopCombat, toast, message],
+  );
+
+  /** Ask Master Thorne for a Slayer task. */
+  const takeSlayerTask = useCallback(() => {
+    const r = assignSlayerTask(playerRef.current, Math.random);
+    if (r.ok) setPlayer(r.player);
+    toast(r.message, r.ok ? 'good' : 'bad');
+    message(r.message, r.ok ? '#d4a843' : '#e07060');
+    return r.ok;
+  }, [setPlayer, toast, message]);
+
+  /** Spend Slayer Points in Master Thorne's reward shop. */
+  const buySlayerItem = useCallback((id: string, skill?: SkillId) => {
+    const r = buySlayerReward(playerRef.current, id, skill);
+    if (r.ok) setPlayer(r.player);
+    toast(r.message, r.ok ? 'good' : 'bad');
+    if (r.levelUp) celebrate(r.levelUp.skill, r.levelUp.level);
+    return r.ok;
+  }, [setPlayer, toast, celebrate]);
+
+  /** Auto-loot on: drops go to the bag. Off: they fall to the ground as piles to pick up. */
+  const setAutoLoot = useCallback((on: boolean) => {
+    setPlayer((p) => (p.autoLoot === on ? p : { ...p, autoLoot: on }));
+  }, [setPlayer]);
+
+  /** Pick up a ground pile; whatever doesn't fit stays on the ground. */
+  const pickupGroundLoot = useCallback((key: string) => {
+    const pile = groundLootRef.current.find((g) => g.key === key);
+    if (!pile || pile.zone !== zoneRef.current) return false;
+    if (Date.now() >= pile.expiresAt) {
+      // Expired piles are gone even if the 100 ms sweep hasn't removed them yet.
+      updateGroundLoot((g) => g.filter((x) => x.key !== key));
+      return false;
+    }
+    const r = pickupLoot(playerRef.current, pile.items);
+    if (!r.picked.length) {
+      toast('Your inventory is full.', 'bad');
+      return false;
+    }
+    setPlayer(r.player);
+    updateGroundLoot((g) =>
+      r.left.length ? g.map((x) => (x.key === key ? { ...x, items: r.left } : x)) : g.filter((x) => x.key !== key),
+    );
+    const parts = r.picked.map((i) => `${i.qty > 1 ? `${i.qty} \u00d7 ` : ''}${getItem(i.id).name}`);
+    toast(`Picked up: ${parts.join(', ')}`, 'loot');
+    pushFx([makeFx('loot', PLAYER_KEY, parts.join(', '))]);
+    if (r.left.length) toast('Inventory full! Some items are still on the ground.', 'bad');
+    return true;
+  }, [setPlayer, toast, pushFx, updateGroundLoot]);
+
   /** The 3D scene reports the player reached `key` (monster or resource spot). */
   const arrive = useCallback((key: string) => {
+    // Walking onto a ground-loot pile picks it up.
+    if (isLootKey(key)) {
+      pickupGroundLoot(key);
+      return;
+    }
     const ap = approachRef.current;
     if (!ap || ap.key !== key) return;
     approachRef.current = null;
     const now = performance.now();
     lastTickRef.current = activityRef.current.type === 'combat' ? now - TICK_MS + FIRST_SWING_MS : now;
-  }, []);
+  }, [pickupGroundLoot]);
 
   const startCook = useCallback(
     (rawId: string) => {
@@ -569,6 +775,10 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
           lastTickRef.current = now - TICK_MS + 650;
         }
       }
+      // expired ground loot
+      if (groundLootRef.current.some((g) => Date.now() >= g.expiresAt)) {
+        updateGroundLoot((g) => g.filter((x) => Date.now() < x.expiresAt));
+      }
       const a = activityRef.current;
       if (encRef.current) lastRegen = now;
       else if (now - lastRegen >= 2500) {
@@ -602,7 +812,7 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       }
     }, 100);
     return () => clearInterval(iv);
-  }, [updateSpawns, pushFx]);
+  }, [updateSpawns, pushFx, updateGroundLoot]);
 
   const styleSkill = STYLE_INFO[player.combatStyle].skill;
 
@@ -612,11 +822,14 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate,
       spawnGateId, travelThroughGate, activeNpcId, openNpc, closeNpc, acceptQuest, turnInQuest, castCombatSpell, spellVfx, spellCooldownUntil,
       tapResource, walkTo, arrive, setSceneActive,
+      smelt, forge, takeSlayerTask, buySlayerItem, autoLoot: player.autoLoot, setAutoLoot, groundLoot, pickupGroundLoot,
+      arrowVfx, lootBeamVfx,
     }),
     [player, setPlayer, toasts, toast, levelUp, messages, message, fx, pushFx, zone, setZone, spawns, targetKey, target, flee, eat,
       activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate,
       spawnGateId, travelThroughGate, activeNpcId, openNpc, closeNpc, acceptQuest, turnInQuest, castCombatSpell, spellVfx, spellCooldownUntil,
-      tapResource, walkTo, arrive, setSceneActive],
+      tapResource, walkTo, arrive, setSceneActive,
+      smelt, forge, takeSlayerTask, buySlayerItem, setAutoLoot, groundLoot, pickupGroundLoot, arrowVfx, lootBeamVfx],
   );
 }
 

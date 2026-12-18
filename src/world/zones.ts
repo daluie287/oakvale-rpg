@@ -5,11 +5,11 @@
 import * as THREE from 'three';
 import { basic, box, cone, cyl, lmat, mat, mesh, sphere, torch } from './builders.ts';
 import {
-  CRYPT_PILLARS, CRYPT_WALLS, FARM_FENCE, GATE_PILLAR_OFFSET, WOODS_BARRICADES, getZoneGates, navFor, resourcesFor, type SceneZone, type ZoneGate,
+  CRYPT_PILLARS, CRYPT_WALLS, FARM_FENCE, GATE_PILLAR_OFFSET, WOODS_BARRICADES, getZoneGates, getZoneStations, navFor, resourcesFor, type SceneZone, type ZoneGate,
 } from './navigation.ts';
 import {
-  animateNode, bridge, buildNode, campfire, caster, instanced, type InstanceSpec, cottage, deadTree, fenceLine, goblinHut, layeredTree, mossyPillar, pathStrip, pineTree, prng,
-  riverBand, skyDome, type NodeVisual, type SkyColors,
+  animateNode, anvilStation, bridge, buildNode, campfire, caster, instanced, type InstanceSpec, cottage, deadTree, fenceLine, furnace, goblinHut, layeredTree, mossyPillar, pathStrip, pineTree, prng,
+  riverBand, skyDome, type NodeVisual, type SkyColors, type StationVisual,
 } from './props.ts';
 import { glowTexture, groundTexture, pathTexture, stoneTexture, waterTexture, type GroundPalette } from './textures.ts';
 
@@ -36,6 +36,8 @@ export interface ZoneEnv {
   ground: THREE.Mesh;
   /** Physical zone gates (stone archways) — tap or walk into one to travel. */
   gates: GateVisual[];
+  /** Smithing stations (furnace / anvil) — tap to walk over and open Smithing. */
+  stations: StationVisual[];
   /** Owned geometries / materials to dispose when the zone is swapped. */
   owned: THREE.BufferGeometry[];
   ownedMats: THREE.Material[];
@@ -58,6 +60,7 @@ function newEnv(): ZoneEnv {
     swayers: [],
     ground: new THREE.Mesh(),
     gates: [],
+    stations: [],
     owned: [],
     ownedMats: [],
   };
@@ -592,6 +595,21 @@ function addGates(zone: SceneZone, env: ZoneEnv) {
   }
 }
 
+/** Blacksmith Borin's furnace & anvil (positions / footprints from navigation.ts). */
+function addStations(zone: SceneZone, env: ZoneEnv) {
+  for (const s of getZoneStations(zone)) {
+    const built = s.kind === 'furnace' ? furnace() : anvilStation();
+    const root = built.root;
+    root.position.set(s.pos.x, 0, s.pos.z);
+    // face the stand point so the ember mouth / anvil face the hero
+    root.rotation.y = Math.atan2(s.stand.x - s.pos.x, s.stand.z - s.pos.z);
+    root.userData.stationKey = s.key;
+    root.traverse((o) => (o.userData.key = s.key));
+    env.group.add(root);
+    env.stations.push({ kind: s.kind, key: s.key, root, height: s.kind === 'furnace' ? 3.3 : 1.35, glow: built.glow });
+  }
+}
+
 export function buildZone(zone: SceneZone): ZoneEnv {
   const env = (() => {
     switch (zone) {
@@ -608,6 +626,7 @@ export function buildZone(zone: SceneZone): ZoneEnv {
     }
   })();
   addGates(zone, env);
+  addStations(zone, env);
   const sky = skyDome(env.sky);
   env.group.add(sky.mesh);
   env.owned.push(sky.geo);
@@ -658,6 +677,9 @@ export function animateZone(env: ZoneEnv, t: number, dt: number) {
     c.rotation.x = Math.sin(t * 0.7 + i) * 0.02;
   });
   env.nodes.forEach((n, i) => animateNode(n, t, dt, i));
+  env.stations.forEach((st, i) => {
+    for (const o of st.glow) o.scale.setScalar(1 + 0.06 * Math.sin(t * 7 + i * 2) + 0.04 * Math.sin(t * 17 + i));
+  });
   env.gates.forEach((g, i) => {
     (g.shimmer.material as THREE.MeshBasicMaterial).opacity = 0.22 + 0.12 * Math.sin(t * 2.2 + i);
     g.shimmer.scale.y = 1 + 0.02 * Math.sin(t * 3.1 + i);

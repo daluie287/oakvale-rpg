@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { npcQuestMarker, type NpcMarker } from '../../engine/quests.ts';
-import { getZoneNpcs, type NpcId } from '../../world/navigation.ts';
+import { getZoneNpcs, type NpcId, type StationKind } from '../../world/navigation.ts';
 import NpcDialogueSheet from '../NpcDialogueSheet.tsx';
-import QuestsModal, { QuestTracker } from '../QuestsModal.tsx';
+import QuestsModal, { QuestTracker, SlayerTracker } from '../QuestsModal.tsx';
 import SpellBar, { ManaBar } from '../SpellBar.tsx';
-import { maxHit, playerMelee, STYLE_INFO } from '../../engine/combat.ts';
+import { combatTriangleModifier, maxHit, playerAttackStyle, playerMelee, rangedMaxHit, STYLE_INFO, type CombatRelation } from '../../engine/combat.ts';
 import { getItem } from '../../engine/items.ts';
-import { getMonster, ZONES } from '../../engine/monsters.ts';
+import { getMonster, monsterWeakness, ZONES, type AttackStyle } from '../../engine/monsters.ts';
 import { maxHp, playerCombatLevel, type CombatStyle } from '../../engine/player.ts';
 import { bestPickaxe, GATHER_NODES } from '../../engine/skilling.ts';
 import { SKILL_NAMES } from '../../engine/xp.ts';
@@ -14,7 +14,30 @@ import { gatherAction, gearTints, SPELL_COOLDOWN_MS, type GameApi } from '../../
 import { ItemIcon, MonsterGlyph, UiIcon } from '../Icons.tsx';
 import { Bar, Panel, Toggle } from '../ui.tsx';
 import Viewport from '../Viewport.tsx';
-import type { ViewEntity } from '../viewportTypes.ts';
+import type { ViewEntity, ViewLoot } from '../viewportTypes.ts';
+
+const STYLE_NAME: Record<AttackStyle, string> = { melee: 'Melee', ranged: 'Ranged', magic: 'Magic' };
+const RELATION_UI: Record<CombatRelation, { label: string; short: string; cls: string; glyph: string }> = {
+  advantage: { label: 'Advantage', short: 'Adv', cls: 'text-heal', glyph: '\u25B2' },
+  neutral: { label: 'Neutral', short: 'Even', cls: 'text-parch-dim', glyph: '\u25C6' },
+  disadvantage: { label: 'Disadvantage', short: 'Weak', cls: 'text-crimson', glyph: '\u25BC' },
+};
+
+/** "Melee · Weak: Magic" + ▲/◆/▼ for the hero's current weapon style vs this monster (combat triangle). */
+export function StyleBadge({ monsterId, attack }: { monsterId: string; attack: AttackStyle }) {
+  const m = getMonster(monsterId);
+  const rel = RELATION_UI[combatTriangleModifier(attack, m.combatStyle).relation];
+  return (
+    <span className="flex items-center gap-1 text-[9px] font-mono leading-tight" data-testid="style-badge" title={`Your ${STYLE_NAME[attack]}: ${rel.label}`}>
+      <span className="truncate text-parch-dim">
+        {STYLE_NAME[m.combatStyle]} · Weak: {STYLE_NAME[monsterWeakness(m.combatStyle)]}
+      </span>
+      <span className={`shrink-0 ${rel.cls}`} aria-label={rel.label}>
+        {rel.glyph}
+      </span>
+    </span>
+  );
+}
 
 export function ChatBox({ messages }: { messages: { id: number; text: string; color?: string }[] }) {
   return (
@@ -30,8 +53,10 @@ export function ChatBox({ messages }: { messages: { id: number; text: string; co
   );
 }
 
-export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
+export default function CombatTab({ game, use3D, onWebGLFail, onNavigate, onStation }: {
   game: GameApi; use3D: boolean; onWebGLFail: () => void; onNavigate?: (tab: 'gear' | 'bag') => void;
+  /** Borin's furnace / anvil was used: open Skills ▸ Smithing. */
+  onStation?: (kind: StationKind) => void;
 }) {
   const { player, spawns, targetKey, zone } = game;
   const [showQuests, setShowQuests] = useState(false);
@@ -54,6 +79,17 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
       }),
     [spawns],
   );
+  const groundLoot = useMemo<ViewLoot[]>(
+    () =>
+      game.groundLoot
+        .filter((g) => g.zone === zone)
+        .map((g) => ({
+          key: g.key, x: g.pos.x, z: g.pos.z, rare: g.rare,
+          label: g.items.map((i) => `${i.qty > 1 ? `${i.qty} \u00d7 ` : ''}${getItem(i.id).name}`).join(', '),
+        })),
+    [game.groundLoot, zone],
+  );
+  const attackStyle = playerAttackStyle(player);
   const mhp = maxHp(player);
   const fighting = game.activity.type === 'combat';
   const gathering = game.activity.type === 'gather' ? game.activity : null;
@@ -80,7 +116,12 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
       {/* Zone picker */}
       <div className="flex gap-1.5 overflow-x-auto scroll-thin -mx-1 px-1 pb-1">
         {ZONES.map((z) => (
-          <button key={z.id} className={`btn shrink-0 text-xs px-2.5 ${zone === z.id ? 'btn-active' : ''}`} onClick={() => game.setZone(z.id)}>
+          <button
+            key={z.id}
+            className={`btn shrink-0 text-xs px-2.5 ${zone === z.id ? 'btn-active' : ''}`}
+            aria-current={zone === z.id ? 'true' : undefined}
+            onClick={() => { if (zone !== z.id) game.setZone(z.id); }}
+          >
             {z.name}
             <span className={`ml-1 font-mono ${combat >= z.recommended ? 'text-heal' : 'text-crimson'}`}>{z.recommended}+</span>
           </button>
@@ -88,6 +129,7 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
       </div>
 
       <QuestTracker player={player} onOpen={() => setShowQuests(true)} />
+      <SlayerTracker player={player} onOpen={() => setShowQuests(true)} />
 
       {/* World viewport */}
       <div className="world-viewport panel overflow-hidden p-0 h-[46vh] min-h-[280px] max-h-[520px]">
@@ -108,6 +150,9 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
           onArrive={game.arrive}
           onSceneActive={game.setSceneActive}
           activity={sceneActivity}
+          groundLoot={groundLoot}
+          onLoot={game.pickupGroundLoot}
+          onStation={onStation}
           fx={game.fx}
           walkToTarget
           progress={fighting || gathering ? game.progress : undefined}
@@ -130,6 +175,7 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
               <span className="flex-1 min-w-0">
                 <span className="block text-[11px] leading-tight truncate">{m.name}</span>
                 <span className="block text-[10px] font-mono text-parch-dim">{s.dead ? 'respawning\u2026' : `Lv ${m.level} \u00b7 ${s.hp}/${m.hp}`}</span>
+                <StyleBadge monsterId={s.monsterId} attack={attackStyle} />
               </span>
             </button>
           );
@@ -174,6 +220,7 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
             </div>
           )}
         </div>
+        {target && <TriangleIndicator monsterId={target.monsterId} attack={attackStyle} />}
         <div className="grid grid-cols-3 gap-1.5 mb-2">
           {(Object.keys(STYLE_INFO) as CombatStyle[]).map((st) => (
             <button
@@ -189,12 +236,15 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
         <div className="flex gap-1.5 flex-wrap items-center">
           <Toggle on={player.autoEat} onChange={(v) => game.setPlayer((p) => ({ ...p, autoEat: v }))} label="Auto-Eat <40%" />
           <Toggle on={game.autoFight} onChange={game.setAutoFight} label="Auto-Fight" />
+          <Toggle on={game.autoLoot} onChange={game.setAutoLoot} label="Auto-Loot" />
           <button className="btn btn-red ml-auto flex items-center gap-1" onClick={game.flee} disabled={!fighting}>
             <UiIcon name="run" size={18} /> Flee
           </button>
         </div>
         <div className="mt-2 text-[11px] font-mono text-parch-dim">
-          Max hit {maxHit(playerMelee(player))} · Style XP → {STYLE_INFO[player.combatStyle].skill}
+          {attackStyle === 'ranged'
+            ? <>Bow max hit {rangedMaxHit(player)} · XP → ranged</>
+            : <>Max hit {maxHit(playerMelee(player))} · Style XP → {STYLE_INFO[player.combatStyle].skill}</>}
         </div>
       </Panel>
 
@@ -236,9 +286,35 @@ export default function CombatTab({ game, use3D, onWebGLFail, onNavigate }: {
           onTurnIn={game.turnInQuest}
           onOpenShop={game.activeNpcId === 'borin' ? () => goTo('gear') : undefined}
           onOpenBank={game.activeNpcId === 'maren' ? () => goTo('bag') : undefined}
+          onOpenSmithing={game.activeNpcId === 'borin' && onStation ? () => {
+            game.closeNpc();
+            onStation('anvil');
+          } : undefined}
+          onSlayerTask={game.activeNpcId === 'master_thorne' ? game.takeSlayerTask : undefined}
+          onBuySlayer={game.activeNpcId === 'master_thorne' ? (id) => game.buySlayerItem(id) : undefined}
         />
       )}
       {showQuests && <QuestsModal player={player} onClose={() => setShowQuests(false)} />}
+    </div>
+  );
+}
+
+/** Target's style / weakness with your weapon's and your spells' combat-triangle standing. */
+function TriangleIndicator({ monsterId, attack }: { monsterId: string; attack: AttackStyle }) {
+  const m = getMonster(monsterId);
+  const weapon = RELATION_UI[combatTriangleModifier(attack, m.combatStyle).relation];
+  const spells = RELATION_UI[combatTriangleModifier('magic', m.combatStyle).relation];
+  return (
+    <div className="flex items-center gap-1.5 mb-2 text-[11px] font-mono flex-wrap" data-testid="triangle-indicator">
+      <span className="px-1.5 py-0.5 rounded border border-edge bg-black/30">
+        {STYLE_NAME[m.combatStyle]} · Weak: <span className="text-gold">{STYLE_NAME[monsterWeakness(m.combatStyle)]}</span>
+      </span>
+      <span className={`px-1.5 py-0.5 rounded border border-edge bg-black/30 ${weapon.cls}`} data-relation={combatTriangleModifier(attack, m.combatStyle).relation}>
+        {weapon.glyph} {STYLE_NAME[attack]}: {weapon.label}
+      </span>
+      <span className={`px-1.5 py-0.5 rounded border border-edge bg-black/30 ${spells.cls}`}>
+        {spells.glyph} Spells: {spells.short}
+      </span>
     </div>
   );
 }

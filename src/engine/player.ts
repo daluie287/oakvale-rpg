@@ -1,5 +1,6 @@
 import { sanitizeQuests, type QuestProgress } from './questData.ts';
-import { EQUIP_SLOTS, getItem, isItem, type Bonuses, type EquipSlot } from './items.ts';
+import { EQUIP_SLOTS, getItem, isItem, type Bonuses, type EquipSlot, type ItemDef } from './items.ts';
+import { defaultSlayerState, sanitizeSlayer, type SlayerState } from './slayerState.ts';
 import { emptyInventory, addItem, INVENTORY_SIZE, MAX_SAFE_QUANTITY, type Inventory } from './inventory.ts';
 import { HITPOINTS_START_XP, SKILLS, combatLevel, levelForXp, type SkillId } from './xp.ts';
 
@@ -21,6 +22,8 @@ export interface PlayerStats {
   logsCut: number;
   fishCaught: number;
   oresMined: number;
+  /** Bars smelted + items forged (v4; missing on older saves). */
+  itemsSmithed?: number;
 }
 
 /** One-time markers persisted on the save (e.g. account boosts that must never re-apply). */
@@ -28,11 +31,16 @@ export interface PlayerFlags {
   /** The Level 20 boost (`applyLevelBoost`) has been applied to this save. */
   boost20?: boolean;
   boost40?: boolean;
+  /** The v4 Level 40 boost (Smithing, Ranged & a Magic Bow) has been applied. */
+  boost40v4?: boolean;
 }
 
 export interface Player {
-  /** Save format version (v3 adds Magic, mana and quests; older saves are migrated by sanitizePlayer). */
-  version: 3;
+  /**
+   * Save format version (v3 adds Magic, mana and quests; v4 adds Smithing, Ranged, the accessory slot,
+   * Slayer and auto-loot). Older saves are migrated by sanitizePlayer.
+   */
+  version: 4;
   name: string;
   xp: Record<SkillId, number>;
   hp: number;
@@ -44,6 +52,9 @@ export interface Player {
   equipment: Partial<Record<EquipSlot, string>>;
   combatStyle: CombatStyle;
   autoEat: boolean;
+  /** On: drops go straight to the bag. Off: they fall to the ground as piles to pick up. */
+  autoLoot: boolean;
+  slayer: SlayerState;
   stats: PlayerStats;
   /** One-time markers (optional: saves without it simply have no flags set). */
   flags?: PlayerFlags;
@@ -58,7 +69,7 @@ export function newPlayer(name: string, now = Date.now()): Player {
   inv = addItem(inv, 'shrimp', 3).inv;
   inv = addItem(inv, 'bread', 2).inv;
   return {
-    version: 3,
+    version: 4,
     name,
     xp,
     hp: 10,
@@ -70,7 +81,9 @@ export function newPlayer(name: string, now = Date.now()): Player {
     equipment: { weapon: 'bronze_weapon', shield: 'bronze_shield' },
     combatStyle: 'accurate',
     autoEat: true,
-    stats: { kills: {}, deaths: 0, pqClears: 0, itemsCooked: 0, logsCut: 0, fishCaught: 0, oresMined: 0 },
+    autoLoot: true,
+    slayer: defaultSlayerState(),
+    stats: { kills: {}, deaths: 0, pqClears: 0, itemsCooked: 0, logsCut: 0, fishCaught: 0, oresMined: 0, itemsSmithed: 0 },
     createdAt: now,
     updatedAt: now,
   };
@@ -88,7 +101,9 @@ export function maxHp(p: Player): number {
 }
 
 export function playerCombatLevel(p: Player): number {
-  return combatLevel(level(p, 'attack'), level(p, 'strength'), level(p, 'defence'), level(p, 'hitpoints'), level(p, 'magic'));
+  return combatLevel(
+    level(p, 'attack'), level(p, 'strength'), level(p, 'defence'), level(p, 'hitpoints'), level(p, 'magic'), level(p, 'ranged'),
+  );
 }
 
 export function totalLevel(p: Player): number {
@@ -111,6 +126,28 @@ export function gearBonuses(p: Player): Bonuses {
     b.def += bon.def;
   }
   return b;
+}
+
+/** Sum of a numeric item stat (e.g. `rangedBonus`) over every equipped item. */
+export function equippedSum(p: Player, key: 'magicBonus' | 'rangedBonus' | 'rareDropBonus' | 'onTaskBonus'): number {
+  let n = 0;
+  for (const slot of EQUIP_SLOTS) {
+    const id = p.equipment[slot];
+    if (!id || !isItem(id)) continue;
+    const v: ItemDef[typeof key] = getItem(id)[key];
+    if (typeof v === 'number') n += v;
+  }
+  return n;
+}
+
+/** Ranged accuracy / strength bonus from all equipped items. */
+export function rangedBonus(p: Player): number {
+  return equippedSum(p, 'rangedBonus');
+}
+
+/** Extra rare-drop chance: equipped items (Ring of Fortune) + the Slayer Rare Drop Charm. */
+export function rareDropBonus(p: Player): number {
+  return equippedSum(p, 'rareDropBonus') + (p.slayer?.unlockedCharm ? 0.25 : 0);
 }
 
 /**
@@ -169,6 +206,9 @@ export function sanitizePlayer(raw: unknown): Player | null {
   }
   if (r.combatStyle === 'accurate' || r.combatStyle === 'aggressive' || r.combatStyle === 'defensive') base.combatStyle = r.combatStyle;
   if (typeof r.autoEat === 'boolean') base.autoEat = r.autoEat;
+  // v1–v3 saves have no autoLoot: default on (drops keep going to the bag as before).
+  if (typeof r.autoLoot === 'boolean') base.autoLoot = r.autoLoot;
+  base.slayer = sanitizeSlayer(r.slayer);
   if (r.stats && typeof r.stats === 'object') {
     const st = r.stats as Record<string, unknown>;
     base.stats.deaths = int(st.deaths, 0);
@@ -177,6 +217,7 @@ export function sanitizePlayer(raw: unknown): Player | null {
     base.stats.logsCut = int(st.logsCut, 0);
     base.stats.fishCaught = int(st.fishCaught, 0);
     base.stats.oresMined = int(st.oresMined, 0);
+    base.stats.itemsSmithed = int(st.itemsSmithed, 0);
     if (st.kills && typeof st.kills === 'object') {
       for (const [k, v] of Object.entries(st.kills as Record<string, unknown>).slice(0, 200)) {
         if (k === '__proto__' || k.length > 40) continue;
@@ -188,6 +229,7 @@ export function sanitizePlayer(raw: unknown): Player | null {
     const fl = r.flags as Record<string, unknown>;
     if (fl.boost20 === true) base.flags = { ...base.flags, boost20: true };
     if (fl.boost40 === true) base.flags = { ...base.flags, boost40: true };
+    if (fl.boost40v4 === true) base.flags = { ...base.flags, boost40v4: true };
   }
   base.createdAt = int(r.createdAt, base.createdAt, Number.MAX_SAFE_INTEGER);
   base.updatedAt = int(r.updatedAt, base.updatedAt, Number.MAX_SAFE_INTEGER);

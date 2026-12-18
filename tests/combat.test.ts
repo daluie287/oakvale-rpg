@@ -154,7 +154,7 @@ describe('combatTick: player hits', () => {
         if (other !== skill) expect(r.player.xp[other]).toBe(p.xp[other]);
       }
       expect(ofKind(r.events, 'xp').map((e) => e.skill).sort()).toEqual([skill, 'hitpoints'].sort());
-      expect(ofKind(r.events, 'hit')[0]).toEqual({ kind: 'hit', target: 'monster', amount: dmg });
+      expect(ofKind(r.events, 'hit')[0]).toEqual({ kind: 'hit', target: 'monster', amount: dmg, style: 'melee', relation: 'neutral' });
       expect(r.encounter.ticks).toBe(1);
     });
   }
@@ -238,7 +238,7 @@ describe('combatTick: kills and loot', () => {
     expect(p2.stats.kills.chicken).toBe(2);
   });
 
-  it('full inventory -> loot reported as lost and no items created', () => {
+  it('full inventory -> overflow drops to the ground (nothing destroyed, nothing duplicated)', () => {
     let inv: Inventory = emptyInventory();
     inv = addItem(inv, 'logs', 28).inv;
     const p = { ...fighter('aggressive', { attack: 60, strength: 60 }), inventory: inv };
@@ -248,6 +248,7 @@ describe('combatTick: kills and loot', () => {
     expect(loot.items).toEqual([]);
     expect(loot.lost.length).toBeGreaterThan(0);
     expect(loot.lost.map((l) => l.id)).toEqual(expect.arrayContaining(['feathers', 'bones']));
+    expect(loot.ground).toEqual(loot.lost); // exactly the leftover goes to the ground
     expect(r.player.inventory).toEqual(p.inventory);
     expect(r.player.gp).toBe(p.gp + loot.gp);
     expect(ofKind(r.events, 'log').some((e) => /full/i.test(e.text))).toBe(true);

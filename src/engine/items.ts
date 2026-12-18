@@ -1,8 +1,14 @@
 import type { SkillId } from './xp.ts';
 
-export type EquipSlot = 'weapon' | 'shield' | 'helm' | 'body' | 'legs';
-export const EQUIP_SLOTS: EquipSlot[] = ['weapon', 'shield', 'helm', 'body', 'legs'];
-export type ItemKind = 'gear' | 'food' | 'raw' | 'log' | 'ore' | 'tool' | 'resource' | 'gem' | 'trophy' | 'junk';
+export type EquipSlot = 'weapon' | 'shield' | 'helm' | 'body' | 'legs' | 'accessory';
+/** v4 adds the 6th `accessory` slot (amulets & rings). */
+export const EQUIP_SLOTS: EquipSlot[] = ['weapon', 'shield', 'helm', 'body', 'legs', 'accessory'];
+/** The five slots a tiered armour/weapon set covers (everything but the accessory). */
+export type ArmourSlot = Exclude<EquipSlot, 'accessory'>;
+export const ARMOUR_SLOTS: ArmourSlot[] = ['weapon', 'shield', 'helm', 'body', 'legs'];
+export type ItemKind = 'gear' | 'food' | 'raw' | 'log' | 'ore' | 'bar' | 'tool' | 'resource' | 'gem' | 'trophy' | 'junk';
+/** How a weapon attacks: regular combat ticks use melee unless a bow (`ranged`) is wielded. */
+export type WeaponStyle = 'melee' | 'ranged' | 'magic';
 
 export interface Bonuses {
   att: number;
@@ -23,6 +29,16 @@ export interface ItemDef {
   bonuses?: Bonuses;
   magicBonus?: number;
   manaBonus?: number;
+  /** Ranged accuracy & strength bonus (bows, accessories, Slayer Helm). */
+  rangedBonus?: number;
+  /** Bows set `ranged`; everything else attacks in melee. */
+  weaponStyle?: WeaponStyle;
+  /** Chase item (rare drop / reward): highlighted in loot and given a ground beam. */
+  rare?: boolean;
+  /** Extra rare-drop chance while equipped (0.25 = +25%). */
+  rareDropBonus?: number;
+  /** Accuracy & damage bonus against the active Slayer task monster (0.15 = +15%). */
+  onTaskBonus?: number;
   /** Magic Staves: colour of the glowing crystal orb (3D hero + icons). */
   glow?: string;
   req?: { skill: SkillId; level: number };
@@ -36,7 +52,8 @@ export interface ItemDef {
 
 export type IconId =
   | 'staff' | 'sword' | 'shield' | 'helm' | 'body' | 'legs' | 'fish' | 'meat' | 'log' | 'feather'
-  | 'bone' | 'hide' | 'gem' | 'trophy' | 'bread' | 'burnt' | 'crown' | 'coins' | 'ore' | 'pickaxe';
+  | 'bone' | 'hide' | 'gem' | 'trophy' | 'bread' | 'burnt' | 'crown' | 'coins' | 'ore' | 'pickaxe'
+  | 'bar' | 'bow' | 'amulet' | 'ring';
 
 export const TIERS = ['bronze', 'iron', 'steel', 'mithril', 'adamant', 'rune'] as const;
 export type TierId = (typeof TIERS)[number];
@@ -45,12 +62,13 @@ export const TIER_INFO: Record<TierId, { name: string; level: number; power: num
   bronze: { name: 'Bronze', level: 1, power: 4, value: 20, color: '#b0763a' },
   iron: { name: 'Iron', level: 5, power: 8, value: 60, color: '#8e8a86' },
   steel: { name: 'Steel', level: 12, power: 14, value: 180, color: '#c3c7cc' },
-  mithril: { name: 'Mithril', level: 20, power: 22, value: 500, color: '#4a5fa8' },
-  adamant: { name: 'Adamant', level: 30, power: 32, value: 1400, color: '#3f8a52' },
-  rune: { name: 'Runite', level: 40, power: 45, value: 4000, color: '#3fb6c8' },
+  // High tiers use darker, weathered metal swatches (tempered steel-blue, forged forest-slate, weathered steel-teal).
+  mithril: { name: 'Mithril', level: 20, power: 22, value: 500, color: '#3b4f8c' },
+  adamant: { name: 'Adamant', level: 30, power: 32, value: 1400, color: '#2c623d' },
+  rune: { name: 'Runite', level: 40, power: 45, value: 4000, color: '#2a6e7c' },
 };
 
-const PIECES: Record<EquipSlot, { label: string; icon: IconId; att: number; str: number; def: number; value: number; skill: SkillId }> = {
+const PIECES: Record<ArmourSlot, { label: string; icon: IconId; att: number; str: number; def: number; value: number; skill: SkillId }> = {
   weapon: { label: 'Sword', icon: 'sword', att: 1, str: 0.9, def: 0, value: 1, skill: 'attack' },
   shield: { label: 'Kiteshield', icon: 'shield', att: 0, str: 0, def: 0.8, value: 1.1, skill: 'defence' },
   helm: { label: 'Full Helm', icon: 'helm', att: 0, str: 0, def: 0.5, value: 0.8, skill: 'defence' },
@@ -62,7 +80,7 @@ function gearItems(): ItemDef[] {
   const out: ItemDef[] = [];
   for (const tier of TIERS) {
     const t = TIER_INFO[tier];
-    for (const slot of Object.keys(PIECES) as EquipSlot[]) {
+    for (const slot of ARMOUR_SLOTS) {
       const p = PIECES[slot];
       out.push({
         id: `${tier}_${slot}`,
@@ -96,13 +114,57 @@ const BASE_ITEMS: ItemDef[] = [
   {
     id: 'runic_staff', name: 'Runic Staff', kind: 'gear', slot: 'weapon', stackable: false,
     req: { skill: 'magic', level: 35 }, value: 4200, bonuses: { att: 14, str: 10, def: 0 },
-    magicBonus: 34, manaBonus: 30, tier: 'rune', color: '#3fb6c8', glow: '#62f4ff', icon: 'staff',
+    magicBonus: 34, manaBonus: 30, tier: 'rune', color: '#2a6e7c', glow: '#62f4ff', icon: 'staff',
   },
   {
     id: 'demon_slayer_trophy', name: 'Demon Slayer Trophy', kind: 'trophy', stackable: false,
     value: 10000, color: '#d9483b', icon: 'trophy',
     desc: 'Awarded by Warden Kael for slaying the Lesser Demons of Ashen Peak.',
   },
+  // Bows (Ranged): wielded in the weapon slot, regular combat ticks fire arrows.
+  ...([
+    ['shortbow', 'Shortbow', 1, 90, 6, '#9c7344'],
+    ['oak_bow', 'Oak Bow', 10, 320, 14, '#8a5d34'],
+    ['willow_bow', 'Willow Bow', 20, 950, 24, '#6b7a42'],
+    ['yew_bow', 'Yew Bow', 30, 2400, 36, '#6d4428'],
+    ['magic_bow', 'Magic Bow', 40, 5800, 50, '#2b5f7a'],
+  ] as const).map(([id, name, lvl, value, rangedBonus, color]): ItemDef => ({
+    id, name, kind: 'gear', slot: 'weapon', stackable: false, weaponStyle: 'ranged',
+    req: { skill: 'ranged', level: lvl }, value, rangedBonus, bonuses: { att: 0, str: 0, def: 0 }, color, icon: 'bow',
+    desc: `Fires arrows using your Ranged level (+${rangedBonus} Ranged).`,
+  })),
+  // Chase rare drops & accessories
+  {
+    id: 'demon_blade', name: 'Demon Blade', kind: 'gear', slot: 'weapon', stackable: false, rare: true, weaponStyle: 'melee',
+    req: { skill: 'attack', level: 35 }, bonuses: { att: 42, str: 46, def: 2 }, value: 12000, color: '#9e2622', icon: 'sword',
+    desc: 'A blade forged in demonfire. Rare drop from Lesser Demons and Emberfang.',
+  },
+  {
+    id: 'rune_med_helm', name: 'Rune Med Helm', kind: 'gear', slot: 'helm', stackable: false, rare: true, tier: 'rune',
+    req: { skill: 'defence', level: 40 }, bonuses: { att: 2, str: 2, def: 26 }, value: 6500, color: '#2a6e7c', icon: 'helm',
+    desc: 'Rare drop from Lesser Demons.',
+  },
+  {
+    id: 'amulet_of_power', name: 'Amulet of Power', kind: 'gear', slot: 'accessory', stackable: false, rare: true,
+    bonuses: { att: 8, str: 8, def: 8 }, magicBonus: 8, rangedBonus: 8, value: 9000, color: '#d4a843', icon: 'amulet',
+    desc: 'Rare drop from Dark Wizards and Skeletons.',
+  },
+  {
+    id: 'ring_of_fortune', name: 'Ring of Fortune', kind: 'gear', slot: 'accessory', stackable: false, rare: true,
+    bonuses: { att: 5, str: 5, def: 5 }, magicBonus: 5, rangedBonus: 5, rareDropBonus: 0.25, value: 14000, color: '#9b59d0', icon: 'ring',
+    desc: '+25% rare drop chance.',
+  },
+  // Slayer reward (bought with Slayer Points from Master Thorne)
+  {
+    id: 'slayer_helm', name: 'Slayer Helm', kind: 'gear', slot: 'helm', stackable: false, rare: true,
+    req: { skill: 'defence', level: 20 }, bonuses: { att: 6, str: 6, def: 18 }, magicBonus: 8, rangedBonus: 8, onTaskBonus: 0.15,
+    value: 3500, color: '#5c2028', icon: 'helm', desc: '+15% accuracy & damage against your Slayer task.',
+  },
+  // Rare gems found while mining
+  { id: 'uncut_sapphire', name: 'Uncut Sapphire', kind: 'gem', stackable: true, rare: true, value: 220, color: '#2f5fd0', icon: 'gem' },
+  { id: 'uncut_emerald', name: 'Uncut Emerald', kind: 'gem', stackable: true, rare: true, value: 450, color: '#2fa05a', icon: 'gem' },
+  { id: 'uncut_ruby', name: 'Uncut Ruby', kind: 'gem', stackable: true, rare: true, value: 900, color: '#c8243e', icon: 'gem' },
+  { id: 'uncut_diamond', name: 'Uncut Diamond', kind: 'gem', stackable: true, rare: true, value: 2000, color: '#e8f4ff', icon: 'gem' },
   // Drops & resources
   { id: 'feathers', name: 'Feathers', kind: 'resource', stackable: true, value: 2, color: '#f2efe6', icon: 'feather' },
   { id: 'bones', name: 'Bones', kind: 'resource', stackable: true, value: 5, color: '#e6dcc4', icon: 'bone' },
@@ -143,6 +205,29 @@ const BASE_ITEMS: ItemDef[] = [
   { id: 'runite_ore', name: 'Runite Ore', kind: 'ore', stackable: false, value: 900, color: '#3fb6c8', icon: 'ore' },
 ];
 
+/** Metal bars (Smithing): smelted from ores, forged into gear. Value in GP. */
+export const BAR_INFO: { tier: TierId; level: number; value: number }[] = [
+  { tier: 'bronze', level: 1, value: 50 },
+  { tier: 'iron', level: 15, value: 110 },
+  { tier: 'steel', level: 30, value: 240 },
+  { tier: 'mithril', level: 45, value: 460 },
+  { tier: 'adamant', level: 60, value: 850 },
+  { tier: 'rune', level: 75, value: 1600 },
+];
+
+function barItems(): ItemDef[] {
+  return BAR_INFO.map((b) => ({
+    id: `${b.tier}_bar`,
+    name: `${b.tier === 'rune' ? 'Rune' : TIER_INFO[b.tier].name} Bar`,
+    kind: 'bar' as const,
+    stackable: false,
+    value: b.value,
+    tier: b.tier,
+    color: TIER_INFO[b.tier].color,
+    icon: 'bar' as const,
+  }));
+}
+
 /** Pickaxe tiers: the best one you own (bag, bank or equipped) whose Mining level you meet is used automatically. */
 export const PICKAXE_INFO: { tier: TierId; level: number; price: number; speed: number }[] = [
   { tier: 'bronze', level: 1, price: 120, speed: 1.15 },
@@ -168,7 +253,7 @@ function pickaxeItems(): ItemDef[] {
   }));
 }
 
-export const ITEM_LIST: ItemDef[] = [...BASE_ITEMS, ...gearItems(), ...pickaxeItems()];
+export const ITEM_LIST: ItemDef[] = [...BASE_ITEMS, ...gearItems(), ...pickaxeItems(), ...barItems()];
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((i) => [i.id, i]));
 
 export function getItem(id: string): ItemDef {

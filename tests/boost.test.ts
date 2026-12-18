@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { applyLevelBoost, BOOST_LEVEL, boostRequested, isBoostAccount, maybeBoost, stripBoostParam } from '../src/engine/boost.ts';
+import {
+  applyLevel40Boost, applyLevelBoost, applyV4Boost, BOOST40_LEVEL, BOOST_LEVEL, boostRequested, isBoostAccount, maybeBoost, stripBoostParam, V4_BOOST_ITEM,
+} from '../src/engine/boost.ts';
 import { addItem, MAX_SAFE_QUANTITY } from '../src/engine/inventory.ts';
 import { level, maxHp, newPlayer, sanitizePlayer, type Player } from '../src/engine/player.ts';
 import { SKILLS, xpForLevel } from '../src/engine/xp.ts';
@@ -31,7 +33,7 @@ describe('Level 20 boost', () => {
   it('raises all 9 skills to exactly level 20 when lower, never lowers higher skills', () => {
     const p = veteran();
     const r = applyLevelBoost(p);
-    expect(SKILLS).toHaveLength(9);
+    expect(SKILLS).toHaveLength(11);
     for (const s of SKILLS) {
       if (s === 'mining') {
         expect(r.player.xp.mining).toBe(p.xp.mining);
@@ -209,4 +211,104 @@ it('rolls back the entire boost if displaced gear cannot be stored', () => {
   expect(r.applied).toBe(false);
   expect(r.player).toBe(p);
   expect(p.equipment.weapon).toBe('iron_weapon');
+});
+
+describe('v4 Level 40 boost (boost40v4)', () => {
+  const bows = (p: Player) =>
+    p.inventory.filter((s) => s?.id === 'magic_bow').length + (p.bank.magic_bow ?? 0) + (p.equipment.weapon === 'magic_bow' ? 1 : 0);
+
+  it('runs for daluie even after the v3 boost40: Smithing & Ranged to 40, Magic Bow, full HP & Mana', () => {
+    const v3 = applyLevel40Boost(veteran()).player;
+    v3.hp = 3;
+    v3.mana = 0;
+    v3.quests.oakvale_stew = { completed: true, counts: [2] };
+    expect(v3.flags).toEqual({ boost40: true });
+    expect(level(v3, 'smithing')).toBe(BOOST40_LEVEL); // v3 boost already covers every skill in SKILLS
+    const before = structuredClone(v3);
+    v3.xp.smithing = 0; // a v3 save migrated to v4: new skills start at 0 XP
+    v3.xp.ranged = 0;
+    const r = maybeBoost(v3, 'daluie');
+    expect(r.applied).toBe(true);
+    expect(V4_BOOST_ITEM).toBe('magic_bow');
+    for (const s of SKILLS) expect(level(r.player, s), s).toBeGreaterThanOrEqual(BOOST40_LEVEL);
+    expect(level(r.player, 'smithing')).toBe(40);
+    expect(level(r.player, 'ranged')).toBe(40);
+    expect(bows(r.player)).toBe(1);
+    expect(r.player.inventory.some((s) => s?.id === 'magic_bow')).toBe(true);
+    expect(r.player.hp).toBe(maxHp(r.player));
+    expect(r.player.mana).toBeGreaterThan(0);
+    expect(r.player.flags).toEqual({ boost40: true, boost40v4: true });
+    // Existing progress preserved, v3 gear untouched (not re-applied).
+    expect(r.player.gp).toBe(before.gp);
+    expect(r.player.equipment).toEqual(before.equipment);
+    expect(r.player.bank).toEqual(before.bank);
+    expect(r.player.quests).toEqual(v3.quests);
+    // Idempotent.
+    expect(maybeBoost(r.player, 'daluie')).toEqual({ player: r.player, applied: false });
+    expect(maybeBoost(sanitizePlayer(JSON.parse(JSON.stringify(r.player)))!, 'DALUIE').applied).toBe(false);
+  });
+
+  it('a fresh account gets the v3 Rune set + Runic Staff as well', () => {
+    const r = applyV4Boost(veteran());
+    expect(r.applied).toBe(true);
+    expect(r.player.equipment).toMatchObject({ weapon: 'rune_weapon', shield: 'rune_shield', helm: 'rune_helm', body: 'rune_body', legs: 'rune_legs' });
+    expect(r.player.equipment.accessory).toBeUndefined();
+    expect(r.player.inventory.some((s) => s?.id === 'runic_staff')).toBe(true);
+    expect(bows(r.player)).toBe(1);
+    expect(r.player.flags).toMatchObject({ boost40: true, boost40v4: true });
+    for (const s of SKILLS) expect(level(r.player, s)).toBeGreaterThanOrEqual(40);
+  });
+
+  it('never grants a second Magic Bow (bag, bank or worn)', () => {
+    for (const where of ['bag', 'bank', 'worn'] as const) {
+      const p = applyLevel40Boost(veteran()).player;
+      if (where === 'bag') p.inventory = addItem(p.inventory, 'magic_bow', 1).inv;
+      if (where === 'bank') p.bank = { ...p.bank, magic_bow: 1 };
+      if (where === 'worn') p.equipment = { ...p.equipment, weapon: 'magic_bow' };
+      const r = applyV4Boost(p);
+      expect(r.applied, where).toBe(true);
+      expect(bows(r.player), where).toBe(1);
+    }
+  });
+
+  it('banks the bow when the bag is full, and rolls back if it fits nowhere', () => {
+    const p = applyLevel40Boost(veteran()).player;
+    p.inventory = p.inventory.map(() => ({ id: 'bread', qty: 1 }));
+    const r = applyV4Boost(p);
+    expect(r.applied).toBe(true);
+    expect(r.player.bank.magic_bow).toBe(1);
+    expect(r.player.inventory).toEqual(p.inventory);
+
+  });
+
+  it('rolls back entirely when the v3 part cannot store displaced gear (fresh account, bag & bank full)', () => {
+    const p = veteran();
+    p.inventory.fill({ id: 'bread', qty: 1 });
+    p.bank.bronze_shield = MAX_SAFE_QUANTITY;
+    const r = applyV4Boost(p);
+    expect(r).toEqual({ player: p, applied: false });
+    expect(p.flags).toBeUndefined();
+  });
+
+  it('?boost=40 applies it to any account; other accounts without the param are left alone', () => {
+    const p = veteran('Someone');
+    expect(maybeBoost(p, 'Someone').applied).toBe(false);
+    const r = maybeBoost(p, 'Someone', '?boost=40');
+    expect(r.applied).toBe(true);
+    expect(r.player.flags?.boost40v4).toBe(true);
+    expect(bows(r.player)).toBe(1);
+  });
+
+  it('enterGame upgrades a v3-boosted daluie save on load', () => {
+    localStorage.clear();
+    const v3 = applyLevel40Boost(veteran('Daluie')).player;
+    const legacy = sanitizePlayer({ ...JSON.parse(JSON.stringify(v3)), version: 3, xp: { ...v3.xp, smithing: undefined, ranged: undefined } })!;
+    expect(legacy.xp.ranged).toBe(0);
+    expect(legacy.flags).toEqual({ boost40: true });
+    const boot = enterGame({ mode: 'local', username: 'Daluie', guest: false }, legacy);
+    expect(boot.boosted).toBe(true);
+    expect(level(boot.player, 'ranged')).toBe(40);
+    expect(boot.player.flags?.boost40v4).toBe(true);
+    expect(enterGame({ mode: 'local', username: 'Daluie', guest: false }, boot.player).boosted).toBe(false);
+  });
 });

@@ -252,7 +252,7 @@ it('reports free-walk gate arrival once and places the player inside the destina
 // ---------------------------------------------------------------- v3 Phase 2B: spells, gates, NPCs, hero
 
 import { SpellVfxSystem, MAX_SPELL_EFFECTS } from '../src/world/spellVfx.ts';
-import { GATE_SPAWN_COOLDOWN } from '../src/world/SceneManager.ts';
+import { GATE_SPAWN_COOLDOWN, LOOT_PICKUP_RADIUS } from '../src/world/SceneManager.ts';
 import { animateRig, buildAdventurer, showTool, type Rig } from '../src/world/characters.ts';
 import { buildNpcRig } from '../src/world/npcs.ts';
 import { SPELLS } from '../src/engine/magic.ts';
@@ -461,15 +461,15 @@ describe('Rune / Adamant hero & Magic Staff', () => {
       .filter((m) => m.isMeshStandardMaterial)
       .map((m) => ({ hex: `#${m.color.getHexString()}`, metal: m.metalness, glow: m.emissiveIntensity }));
 
-  it('full Rune armour is bright, glowing Rune cyan; Adamant is dark forest green', () => {
+  it('full Rune armour is dark, weathered slate-teal metal (no toy glow); Adamant is dark forest-slate', () => {
     const rune = colorsOf(buildAdventurer({ helm: 'rune', body: 'rune', legs: 'rune', shield: 'rune', weapon: 'rune' }));
     const runePlates = rune.filter((c) => c.hex === TIER_INFO.rune.color);
     expect(runePlates.length).toBeGreaterThan(15);
-    expect(runePlates.every((c) => c.metal >= 0.7 && c.glow >= 0.3)).toBe(true);
+    expect(runePlates.every((c) => c.metal >= 0.72 && c.glow <= 0.04)).toBe(true);
     const addy = colorsOf(buildAdventurer({ helm: 'adamant', body: 'adamant', legs: 'adamant', shield: 'adamant' }));
     const addyPlates = addy.filter((c) => c.hex === TIER_INFO.adamant.color);
     expect(addyPlates.length).toBeGreaterThan(15);
-    expect(addyPlates.every((c) => c.glow > 0 && c.glow < 0.3)).toBe(true);
+    expect(addyPlates.every((c) => c.glow <= 0.04 && c.metal >= 0.72)).toBe(true);
     // unarmoured hero has no tier plate at all
     expect(colorsOf(buildAdventurer({})).some((c) => c.hex === TIER_INFO.rune.color)).toBe(false);
   });
@@ -507,6 +507,280 @@ describe('Rune / Adamant hero & Magic Staff', () => {
     expect(p.attackT).toBe(-1);
     for (let i = 0; i < 20; i++) int.tick(0.05);
     expect(p.castT).toBe(-1);
+    sm.dispose();
+  });
+});
+
+// ------------------------------------------------------------------ v4 Phase 2
+
+import { ARMOR_FINISH, armorMetal, bowGroup, GUNMETAL } from '../src/world/characters.ts';
+import { ARROW_FLIGHT, LOOT_BEAM_SECONDS } from '../src/world/spellVfx.ts';
+import { getZoneStations, navFor, SMITHY_STATIONS } from '../src/world/navigation.ts';
+import { TIERS } from '../src/engine/items.ts';
+
+type V4Internals = Omit<V3Internals, 'actors' | 'env'> & {
+  env: { stations: { key: string; root: THREE.Group }[]; group: THREE.Group } | null;
+  lootGroup: THREE.Group;
+  actors: Map<string, { path: { x: number; z: number }[]; pos: THREE.Vector3; rig: Rig; attackT: number; facing: number }>;
+};
+
+const luminance = (hex: string) => {
+  const c = new THREE.Color(hex);
+  return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+};
+
+describe('v4 darker, weathered metallic armour', () => {
+  it('Rune / Adamant / Mithril plates are dark, highly metallic and (almost) unlit', () => {
+    for (const tier of ['rune', 'adamant', 'mithril'] as const) {
+      const m = armorMetal(TIER_INFO[tier].color);
+      expect(m.emissiveIntensity, tier).toBeLessThanOrEqual(0.05);
+      expect(m.metalness, tier).toBeGreaterThanOrEqual(0.65);
+      expect(m.roughness, tier).toBeGreaterThanOrEqual(0.32);
+      expect(m.roughness, tier).toBeLessThanOrEqual(0.42);
+      expect(luminance(`#${m.color.getHexString()}`), tier).toBeLessThan(0.2); // dark base colour
+    }
+    expect(TIER_INFO.rune.color).toBe('#2a6e7c');
+    expect(TIER_INFO.adamant.color).toBe('#2c623d');
+    expect(TIER_INFO.mithril.color).toBe('#3b4f8c');
+    for (const t of TIERS) expect(ARMOR_FINISH[t].sheen).toBeLessThanOrEqual(0.04);
+  });
+
+  it('armoured heroes carry dark gunmetal trim instead of bright gold on the plate', () => {
+    const rig = buildAdventurer({ helm: 'rune', body: 'rune', legs: 'rune', shield: 'rune' });
+    const hexes = meshes(rig.root).map((m) => `#${(m.material as THREE.MeshStandardMaterial).color.getHexString()}`);
+    expect(hexes.filter((h) => h === GUNMETAL).length).toBeGreaterThanOrEqual(4);
+    const glowing = meshes(rig.root)
+      .map((m) => m.material as THREE.MeshStandardMaterial)
+      .filter((m) => m.isMeshStandardMaterial && `#${m.color.getHexString()}` === TIER_INFO.rune.color);
+    expect(glowing.every((m) => m.emissiveIntensity <= 0.04)).toBe(true);
+  });
+});
+
+describe('v4 3D bow on the hero', () => {
+  const pose = { t: 0, dt: 0.016, moving: false, walkPhase: 0, idlePhase: 0, attack: -1, action: 'none' as const, actionPhase: 0 };
+
+  it('a bow replaces the sword and plays a draw → release animation', () => {
+    const rig = buildAdventurer({ weapon: 'rune', bow: '#2b5f7a', bowGlow: '#6fe3ff' });
+    expect(rig.tools?.sword).toBeUndefined();
+    expect(rig.activeTool).toBe('bow');
+    expect(rig.tools?.bow?.visible).toBe(true);
+    animateRig(rig, { ...pose, attack: 0.5 });
+    expect(rig.bowDraw!).toBeGreaterThan(0.7); // string pulled back
+    expect(rig.bowRig!.arrow.visible).toBe(true);
+    expect(rig.armR!.rotation.x).toBeLessThan(-1.3); // bow raised towards the target
+    animateRig(rig, { ...pose, attack: 0.8 });
+    expect(rig.bowDraw).toBe(0); // released
+    expect(rig.bowRig!.arrow.visible).toBe(false);
+    animateRig(rig, pose);
+    expect(rig.armR!.rotation.x).toBeGreaterThan(-0.5);
+    showTool(rig, 'pickaxe');
+    expect(rig.tools?.bow?.visible).toBe(false);
+    showTool(rig, null);
+    expect(rig.activeTool).toBe('bow');
+  });
+
+  it('bow meshes come from shared caches and the string re-poses without new geometry', () => {
+    const a = bowGroup('#9c7344');
+    const b = bowGroup('#9c7344');
+    expect(a.rig.top.geometry).toBe(b.rig.top.geometry);
+    const before = a.rig.top.scale.y;
+    expect(before).toBeGreaterThan(0.1);
+  });
+
+  it('SceneManager: archers stand their ground (no lunge) and loose arrows at the target', () => {
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true });
+    const int = sm as unknown as V4Internals;
+    sm.setZone('farm');
+    sm.setPlayerGear({ weapon: 'rune', bow: '#2b5f7a' });
+    sm.setEntities([{ key: 'm1', kind: 'monster', monsterId: 'cow', name: 'Cow' }]);
+    const p = int.actors.get(PLAYER_KEY)!;
+    expect(p.rig.activeTool).toBe('bow');
+    p.path = [];
+    sm.playAttack(PLAYER_KEY);
+    int.tick(0.1);
+    expect(p.rig.root.position.distanceTo(p.pos)).toBeLessThan(1e-6);
+    sm.playArrow('m1', { hit: true, relation: 'advantage' });
+    expect(sm.arrowEffects).toBe(1);
+    for (let i = 0; i < 30; i++) int.tick(0.05);
+    expect(sm.arrowEffects).toBe(0);
+    sm.dispose();
+  });
+});
+
+describe('v4 3D arrows, loot beams & ground loot', () => {
+  it('arrow VFX flies, sparks and cleans up without shadows or leaks (hit and miss)', () => {
+    const scene = new THREE.Scene();
+    const vfx = new SpellVfxSystem(scene);
+    for (const hit of [true, false]) {
+      vfx.playArrow(new THREE.Vector3(0, 1.4, 2), new THREE.Vector3(0, 0.8, -3), { hit, hot: hit, delay: 0.1 });
+      expect(vfx.arrowCount).toBe(1);
+      let seen = 0;
+      for (let i = 0; i < 6; i++) {
+        vfx.update(0.05);
+        seen = Math.max(seen, meshes(vfx.group).filter((m) => m.visible).length);
+      }
+      expect(seen).toBeGreaterThanOrEqual(4); // shaft, head, 2 fletchings
+      expect(meshes(vfx.group).every((m) => !m.castShadow && !m.receiveShadow)).toBe(true);
+      for (let i = 0; i < 20; i++) vfx.update(0.05);
+      expect(vfx.arrowCount).toBe(0);
+      expect(vfx.meshCount).toBe(0);
+    }
+    expect(ARROW_FLIGHT).toBeLessThan(0.3);
+    vfx.dispose();
+  });
+
+  it('a rare-drop loot beam stands ~4 s with rotating rings, then cleans up', () => {
+    const scene = new THREE.Scene();
+    const vfx = new SpellVfxSystem(scene);
+    vfx.playLootBeam(new THREE.Vector3(2, 0, -1));
+    expect(vfx.beamCount).toBe(1);
+    for (let i = 0; i < 35; i++) vfx.update(0.1);
+    expect(vfx.beamCount).toBe(1); // still standing at 3.5 s
+    const tall = meshes(vfx.group).filter((m) => m.visible && m.scale.y > 5);
+    expect(tall.length).toBeGreaterThan(0);
+    expect(meshes(vfx.group).every((m) => !m.castShadow)).toBe(true);
+    for (let i = 0; i < 8; i++) vfx.update(0.1);
+    expect(LOOT_BEAM_SECONDS).toBe(4);
+    expect(vfx.beamCount).toBe(0);
+    expect(vfx.meshCount).toBe(0);
+    vfx.dispose();
+  });
+
+  it('ground loot piles render (rare ones with a pulsing beam), are tappable and walk the hero over', () => {
+    const onArrive = vi.fn();
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGround: () => undefined, onArrive });
+    const int = sm as unknown as V4Internals;
+    sm.setZone('farm');
+    sm.setGroundLoot([
+      { key: 'loot:1', x: 1, z: -2, rare: false },
+      { key: 'loot:2', x: -2, z: -1, rare: true },
+    ]);
+    expect(sm.lootKeys).toEqual(['loot:1', 'loot:2']);
+    expect(countShadowCasters(int.lootGroup)).toBe(0);
+    const rareMeshes = meshes(int.lootGroup.children[1] as THREE.Object3D).length;
+    const plainMeshes = meshes(int.lootGroup.children[0] as THREE.Object3D).length;
+    expect(rareMeshes).toBeGreaterThan(plainMeshes); // the beam pillar & rings
+    int.tick(0.05);
+    expect(sm.project('loot:2', { x: 0, y: 0, visible: false }).visible).toBeTypeOf('boolean');
+    sm.tapLoot('loot:1');
+    expect(int.goal?.key).toBe('loot:1');
+    sm.setTarget(null); // combat changes never cancel a loot walk
+    expect(int.goal?.key).toBe('loot:1');
+    for (let i = 0; i < 120 && !onArrive.mock.calls.length; i++) int.tick(0.05);
+    expect(onArrive).toHaveBeenCalledWith('loot:1');
+    sm.setGroundLoot([{ key: 'loot:2', x: -2, z: -1, rare: true }]);
+    expect(sm.lootKeys).toEqual(['loot:2']);
+    sm.playLootBeam('loot:2');
+    expect(sm.lootBeams).toBe(1);
+    sm.setZone('woods'); // zone switch drops piles & beams
+    expect(sm.lootKeys).toEqual([]);
+    expect(sm.lootBeams).toBe(0);
+    expect(int.lootGroup.children).toHaveLength(0);
+    sm.dispose();
+  });
+
+  it('regression: walking over a pile picks it up once per visit (no toast spam while standing on it)', () => {
+    const onLootPickup = vi.fn();
+    const onArrive = vi.fn();
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGround: () => undefined, onArrive, onLootPickup });
+    const int = sm as unknown as V4Internals & Internals;
+    sm.setZone('farm');
+    const hero = int.actors.get(PLAYER_KEY)!;
+    const start = { x: hero.pos.x, z: hero.pos.z };
+    // A free ground walk (not a loot tap) whose first leg passes a pile.
+    int.walkPlayer({ x: start.x + 4, z: start.z }, null);
+    const leg = int.actors.get(PLAYER_KEY)!.path[0];
+    const mid = { x: (start.x + leg.x) / 2, z: (start.z + leg.z) / 2 };
+    expect(Math.hypot(mid.x - start.x, mid.z - start.z)).toBeGreaterThan(LOOT_PICKUP_RADIUS);
+    sm.setGroundLoot([{ key: 'loot:7', x: mid.x, z: mid.z, rare: true }]);
+    for (let i = 0; i < 120; i++) int.tick(0.05);
+    expect(onLootPickup).toHaveBeenCalledTimes(1);
+    expect(onLootPickup).toHaveBeenCalledWith('loot:7');
+    expect(onArrive).not.toHaveBeenCalledWith('loot:7'); // routed to the pickup callback
+
+    // Standing on a pile (e.g. full bag, pile stays): no repeated pickups.
+    int.walkPlayer(mid, null);
+    for (let i = 0; i < 120; i++) int.tick(0.05);
+    const afterEntry = onLootPickup.mock.calls.length;
+    expect(afterEntry).toBe(2); // walked back in once
+    for (let i = 0; i < 60; i++) int.tick(0.05);
+    expect(onLootPickup).toHaveBeenCalledTimes(afterEntry);
+    // Tapping the pile you stand on is an explicit retry — exactly one more attempt.
+    sm.tapLoot('loot:7');
+    for (let i = 0; i < 60; i++) int.tick(0.05);
+    expect(onLootPickup).toHaveBeenCalledTimes(afterEntry + 1);
+
+    // A pile that drops under a standing hero is not auto-collected.
+    const here = int.actors.get(PLAYER_KEY)!.pos;
+    sm.setGroundLoot([{ key: 'loot:7', x: mid.x, z: mid.z, rare: true }, { key: 'loot:8', x: here.x, z: here.z, rare: false }]);
+    for (let i = 0; i < 20; i++) int.tick(0.05);
+    expect(onLootPickup).not.toHaveBeenCalledWith('loot:8');
+    sm.dispose();
+  });
+
+  it('walk-over pickup falls back to onArrive when no onLootPickup is given', () => {
+    const onArrive = vi.fn();
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGround: () => undefined, onArrive });
+    const int = sm as unknown as V4Internals & Internals;
+    sm.setZone('farm');
+    const hero = int.actors.get(PLAYER_KEY)!;
+    int.walkPlayer({ x: hero.pos.x + 4, z: hero.pos.z }, null);
+    const leg = hero.path[0];
+    sm.setGroundLoot([{ key: 'loot:3', x: (hero.pos.x + leg.x) / 2, z: (hero.pos.z + leg.z) / 2, rare: false }]);
+    for (let i = 0; i < 120; i++) int.tick(0.05);
+    expect(onArrive.mock.calls.filter(([k]) => k === 'loot:3')).toHaveLength(1);
+    sm.dispose();
+  });
+
+  it('minimap snapshot reports the hero, live monsters and loot', () => {
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGround: () => undefined });
+    sm.setZone('farm');
+    sm.setEntities([
+      { key: 'm1', kind: 'monster', monsterId: 'cow', name: 'Cow' },
+      { key: 'm2', kind: 'monster', monsterId: 'chicken', name: 'Chicken', dead: true },
+    ]);
+    sm.setGroundLoot([{ key: 'loot:9', x: 3, z: 1, rare: true }]);
+    const st = sm.minimapState();
+    expect(st.player).not.toBeNull();
+    expect(st.monsters).toHaveLength(1);
+    expect(st.loot).toEqual([{ x: 3, z: 1, rare: true }]);
+    expect(sm.cameraYaw).toBeTypeOf('number');
+    sm.dispose();
+  });
+});
+
+describe('v4 3D furnace & anvil', () => {
+  it('Borin\u2019s furnace and anvil are built in the farm within the shadow budget and block movement', () => {
+    const env = buildZone('farm');
+    expect(env.stations.map((s) => s.key)).toEqual(['station:furnace', 'station:anvil']);
+    expect(countShadowCasters(env.group)).toBeLessThanOrEqual(80);
+    const stationCasters = env.stations.reduce((n, s) => n + countShadowCasters(s.root), 0);
+    expect(stationCasters).toBeLessThanOrEqual(1); // only the chimney stack
+    const nav = navFor('farm');
+    for (const s of SMITHY_STATIONS.farm) {
+      expect(nav.blockers.some((b) => b.x === s.pos.x && b.z === s.pos.z && b.r === s.r)).toBe(true);
+      expect(Math.hypot(s.stand.x - s.pos.x, s.stand.z - s.pos.z)).toBeGreaterThan(s.r);
+    }
+    for (const z of ['woods', 'crypt', 'peak', 'vault'] as const) {
+      expect(getZoneStations(z)).toHaveLength(0);
+      expect(buildZone(z).stations).toHaveLength(0);
+    }
+  });
+
+  it('tapping the furnace walks the hero to it and reports onStation on arrival', () => {
+    const onStation = vi.fn();
+    const sm = new SceneManager(document.createElement('div'), { walkToTarget: true, onGround: () => undefined, onStation });
+    const int = sm as unknown as V4Internals;
+    sm.setZone('farm');
+    sm.tapStation('station:furnace');
+    expect(int.goal?.key).toBe('station:furnace');
+    sm.setTarget(null);
+    expect(int.goal?.key).toBe('station:furnace');
+    for (let i = 0; i < 160 && !onStation.mock.calls.length; i++) int.tick(0.05);
+    expect(onStation).toHaveBeenCalledWith('furnace');
+    const st = SMITHY_STATIONS.farm[0];
+    expect(Math.hypot(int.actors.get(PLAYER_KEY)!.pos.x - st.stand.x, int.actors.get(PLAYER_KEY)!.pos.z - st.stand.z)).toBeLessThan(0.3);
+    expect(sm.project('station:anvil', { x: 0, y: 0, visible: false }).visible).toBeTypeOf('boolean');
     sm.dispose();
   });
 });

@@ -8,14 +8,15 @@ import { openDb } from './db.js';
 import { USERNAME_RE, PIN_RE, hashPin, verifyPin, createToken, verifyToken, createRateLimiter, DEFAULT_RATE_LIMITS } from './auth.js';
 import { createPQHub } from './pq-rooms.js';
 
-/** SQLite `PRAGMA user_version` once every stored save is in the v3 format. */
-export const SAVE_SCHEMA_VERSION = 3;
+/** SQLite `PRAGMA user_version` once every stored save is in the v4 format. */
+export const SAVE_SCHEMA_VERSION = 4;
 /** Rows re-sanitized per transaction during the startup migration. */
 export const MIGRATION_BATCH_SIZE = 200;
 
 /**
- * v1/v2 -> v3 save migration: re-sanitizes stored saves so older saves gain the new skills (Mining and Magic at 0 XP)
- * and the leaderboard Total Level includes all 9 skills.
+ * v1/v2/v3 -> v4 save migration: re-sanitizes stored saves so older saves gain the new skills (Mining, Magic,
+ * Smithing and Ranged at 0 XP), Slayer state and auto-loot, and the leaderboard Total Level (all 11 skills) and
+ * Combat Level (which now counts Ranged) are recomputed.
  *
  * Versioned with `PRAGMA user_version`: it runs once per database (later restarts are a single PRAGMA read),
  * walking the table by primary key in bounded batches — each batch in its own transaction — so memory stays
@@ -66,7 +67,7 @@ export function migrateSaves(db, logger = console, { batchSize = MIGRATION_BATCH
     if (rows.length < limit) break;
   }
   db.exec(`PRAGMA user_version = ${SAVE_SCHEMA_VERSION}`);
-  if (changed) logger.log(`[db] migrated ${changed} save(s) to the v3 format`);
+  if (changed) logger.log(`[db] migrated ${changed} save(s) to the v4 format`);
   return changed;
 }
 
@@ -228,8 +229,8 @@ export function createServer({
     if (!player) return res.status(400).json({ error: 'Invalid save' });
     const user = q.getUser.get(req.user.u);
     if (!user) return res.status(401).json({ error: 'Account no longer exists' });
-    // A cached older client (e.g. v2) must never overwrite a newer stored save: migration only
-    // runs forward on the read path, so a downgrade would silently drop v3 progress.
+    // A cached older client (e.g. v3) must never overwrite a newer stored save: migration only
+    // runs forward on the read path, so a downgrade would silently drop v4 progress (Smithing, Ranged, Slayer).
     const existing = q.getSave.get(user.username_key);
     const storedVersion = existing ? saveVersion(existing.data) : null;
     if (storedVersion !== null) {

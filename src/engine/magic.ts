@@ -1,7 +1,9 @@
-import { awardXp, hitChance, HP_XP_PER_DAMAGE, monsterDefenceRoll, resolveKill, rollHit, type Encounter, type CombatEvent } from './combat.ts';
-import { getItem } from './items.ts';
+import {
+  awardXp, hitChance, HP_XP_PER_DAMAGE, modifyHit, monsterDefenceRoll, playerOffenceModifier, resolveKill, rollHit,
+  type Encounter, type CombatEvent,
+} from './combat.ts';
 import { getMonster, type MonsterDef } from './monsters.ts';
-import { level, maxMana, type Player } from './player.ts';
+import { equippedSum, level, maxMana, type Player } from './player.ts';
 import { recordQuestEvent } from './quests.ts';
 import type { Rng } from './rng.ts';
 
@@ -29,8 +31,9 @@ export const SPELLS: readonly SpellDef[] = [
 ];
 export const SPELL_MAP = Object.fromEntries(SPELLS.map(s => [s.id, s])) as Record<SpellId, SpellDef>;
 
+/** Magic bonus from every equipped item (staff, Amulet of Power, Slayer Helm…). */
 export function magicBonus(p: Player): number {
-  return p.equipment.weapon ? getItem(p.equipment.weapon).magicBonus ?? 0 : 0;
+  return equippedSum(p, 'magicBonus');
 }
 
 export function canCastSpell(p: Player, id: SpellId): boolean {
@@ -53,8 +56,11 @@ export function castSpell(p: Player, monster: MonsterDef, spellId: SpellId, rng:
   const spell = SPELL_MAP[spellId];
   if (ok) {
     const roll = (level(p, 'magic') + 8) * (64 + magicBonus(p));
-    damage = Math.min(monster.hp, rollHit(rng, hitChance(roll, monsterDefenceRoll(monster)), spell.baseMax));
-    events.push({ kind: 'hit', target: 'monster', amount: damage });
+    // Combat triangle: Magic beats Melee monsters and is weak against Ranged ones.
+    const mod = playerOffenceModifier(p, monster, 'magic');
+    const hit = modifyHit(hitChance(roll, monsterDefenceRoll(monster)), spell.baseMax, mod);
+    damage = Math.min(monster.hp, rollHit(rng, hit.accuracy, hit.max));
+    events.push({ kind: 'hit', target: 'monster', amount: damage, style: 'magic', relation: mod.relation });
     player = recordQuestEvent({ ...p, mana: p.mana - spell.mana }, { kind: 'cast', spellId });
     player = awardXp(player, 'magic', spell.xp, events);
     if (damage) player = awardXp(player, 'hitpoints', Math.round(damage * HP_XP_PER_DAMAGE * 10) / 10, events);

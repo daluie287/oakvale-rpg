@@ -11,3 +11,5 @@ export * from './pq.ts';
 export * from './boost.ts';
 export * from './magic.ts';
 export * from './quests.ts';
+export * from './smithing.ts';
+export * from './slayer.ts';

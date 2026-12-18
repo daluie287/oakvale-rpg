@@ -12,8 +12,9 @@ import { animateRig, buildAdventurer, buildMonster, showTool, type GearTints, ty
 import type { SpellId } from '../engine/magic.ts';
 import { buildNpc, isNpcKey, type NpcVisual } from './npcs.ts';
 import { SpellVfxSystem } from './spellVfx.ts';
+import type { CombatRelation } from '../engine/combat.ts';
 import {
-  getZoneGates, getZoneNpcs, npcTalkPoint, type NpcId,
+  getZoneGates, getZoneNpcs, getZoneStations, isStationKey, npcTalkPoint, type NpcId, type StationKind,
   findTriggeredGate, getGateSpawnPoint, ALLY_SLOTS, BOSS_SLOT, MONSTER_SLOTS, PLAYER_HOME, clampToWalkable, findPath, navFor, resourcesFor, surfaceY, type NavMap, type Vec2,
 } from './navigation.ts';
 import type { NodeVisual } from './props.ts';
@@ -31,6 +32,21 @@ export interface SceneEntity {
   tier?: TierId;
   role?: 'fighter' | 'tank' | 'healer';
   dead?: boolean;
+}
+
+/** A ground loot pile to show (auto-loot off): tap to walk over and pick it up. */
+export interface SceneLoot {
+  key: string;
+  x: number;
+  z: number;
+  rare: boolean;
+}
+
+/** Live positions for the corner minimap (sampled ~12 Hz by `Minimap`). */
+export interface MinimapState {
+  player: { x: number; z: number; facing: number } | null;
+  monsters: { x: number; z: number }[];
+  loot: { x: number; z: number; rare: boolean }[];
 }
 
 /** What the player is doing at a world resource. */
@@ -65,9 +81,16 @@ const CAST_DURATION = 0.55;
 export const GATE_SPAWN_COOLDOWN = 1.2;
 const gateKey = (id: string) => `gate:${id}`;
 const isGateKey = (key: string) => key.startsWith('gate:');
+const isLootKey = (key: string) => key.startsWith('loot:');
+/** Bow draw time before the arrow leaves the string (matches the rig's draw → release at 56% of the swing). */
+const ARROW_RELEASE_DELAY = 0.42 * 0.56;
+/** Goals the hero keeps walking to even when the combat target changes. */
+const isStickyGoal = (key: string) => key.startsWith('res:') || isNpcKey(key) || isGateKey(key) || isLootKey(key) || isStationKey(key);
 
 const TOOL_FOR: Record<SceneActivity['action'], ToolKind> = { chop: 'axe', mine: 'pickaxe', fish: 'rod' };
 const WALK_SPEED = PLAYER_WALK_SPEED;
+/** Walking within this distance of a ground loot pile picks it up. */
+export const LOOT_PICKUP_RADIUS = 0.8;
 const SHADOW_HALF = 12;
 
 export interface SceneOptions {
@@ -81,8 +104,15 @@ export interface SceneOptions {
   onResource?: (key: string) => void;
   /** Tapped walkable ground (free tap-to-walk). */
   onGround?: (x: number, z: number) => void;
-  /** The player finished walking up to a monster or resource spot. */
+  /** The player finished walking up to a monster, resource spot or ground loot pile. */
   onArrive?: (key: string) => void;
+  /** The hero walked up to a tapped smithing station (furnace / anvil). */
+  onStation?: (kind: StationKind) => void;
+  /**
+   * The hero walked onto a ground loot pile (tapped or just walking over it). Fired once per entry
+   * into the pile's pickup radius. Falls back to `onArrive('loot:…')` when not set.
+   */
+  onLootPickup?: (key: string) => void;
   /** Player walks over to its target (solo combat). In PQ, party holds formation. */
   walkToTarget?: boolean;
 }
@@ -128,10 +158,14 @@ export class SceneManager {
   private vfx: SpellVfxSystem | null = null;
   private npcs: NpcVisual[] = [];
   private npcGroup = new THREE.Group();
+  private lootGroup = new THREE.Group();
+  private lootPiles = new Map<string, { root: THREE.Group; x: number; z: number; rare: boolean }>();
   private blobGeo: THREE.BufferGeometry | null = null;
   private blobMat: THREE.Material | null = null;
   /** Seconds left before a gate can trigger (spawn cooldown). */
   private gateCooldown = 0;
+  /** Loot piles the hero is standing in (pickup already attempted for this visit — no toast spam). */
+  private lootInside = new Set<string>();
   /** A gate already fired in this zone (waiting for the zone switch). */
   private gateFired = false;
 
@@ -183,7 +217,7 @@ export class SceneManager {
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.035;
     this.sun.shadow.radius = 3;
-    this.scene.add(this.hemi, this.sun, this.sun.target, this.actorGroup, this.npcGroup);
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.actorGroup, this.npcGroup, this.lootGroup);
     this.vfx = new SpellVfxSystem(this.scene);
     this.blobGeo = new THREE.CircleGeometry(0.42, 20).rotateX(-Math.PI / 2);
     this.blobMat = new THREE.MeshBasicMaterial({ color: '#000', transparent: true, opacity: 0.28, depthWrite: false });
@@ -232,6 +266,7 @@ export class SceneManager {
     this.sun.color.set(this.env.sun[0]);
     this.sun.intensity = this.env.sun[1];
     this.vfx?.clear();
+    this.clearLoot();
     this.buildNpcs(zone);
     this.gateFired = false;
     this.gateCooldown = entrance ? GATE_SPAWN_COOLDOWN : 0.4;
@@ -350,6 +385,89 @@ export class SceneManager {
     return this.vfx?.activeCount ?? 0;
   }
 
+  /**
+   * Ranged shot: the hero (drawing its bow via playAttack) looses a fletched arrow at `targetKey`
+   * once the draw completes. `relation` advantage → brighter gold trail.
+   */
+  playArrow(targetKey: string, opts: { hit?: boolean; relation?: CombatRelation } = {}) {
+    const p = this.actors.get(PLAYER_KEY);
+    const t = this.actors.get(targetKey);
+    if (!p || !this.vfx) return;
+    if (t) {
+      const dx = t.pos.x - p.pos.x;
+      const dz = t.pos.z - p.pos.z;
+      if (Math.hypot(dx, dz) > 1e-3) p.facing = Math.atan2(dx, dz);
+    }
+    const fwdX = Math.sin(p.facing);
+    const fwdZ = Math.cos(p.facing);
+    const from = new THREE.Vector3(p.pos.x + fwdX * 0.55 + fwdZ * 0.12, p.pos.y + 1.38, p.pos.z + fwdZ * 0.55 - fwdX * 0.12);
+    const to = t
+      ? new THREE.Vector3(t.pos.x, t.pos.y + t.rig.height * t.scale * 0.55, t.pos.z)
+      : new THREE.Vector3(p.pos.x + fwdX * 5, p.pos.y + 1.1, p.pos.z + fwdZ * 5);
+    this.vfx.playArrow(from, to, { hit: opts.hit, hot: opts.relation === 'advantage', delay: ARROW_RELEASE_DELAY, ground: t ? t.pos.y : p.pos.y });
+  }
+
+  /** Celebratory rare-drop loot beam at an anchor (monster, ground pile, resource node or the hero). */
+  playLootBeam(anchor: string) {
+    if (!this.vfx) return;
+    const at = this.anchorGround(anchor);
+    if (at) this.vfx.playLootBeam(at);
+  }
+
+  /** Running arrows / loot beams (tests). */
+  get arrowEffects() {
+    return this.vfx?.arrowCount ?? 0;
+  }
+  get lootBeams() {
+    return this.vfx?.beamCount ?? 0;
+  }
+
+  /** Show the current zone's ground loot piles (rebuilt by key; rare piles carry a pulsing beam). */
+  setGroundLoot(list: SceneLoot[]) {
+    if (!this.vfx) return;
+    const keep = new Set<string>();
+    for (const l of list) {
+      keep.add(l.key);
+      const cur = this.lootPiles.get(l.key);
+      if (cur && cur.rare === l.rare && cur.x === l.x && cur.z === l.z) continue;
+      if (cur) this.lootGroup.remove(cur.root);
+      if (!cur && this.playerNearLoot(l)) this.lootInside.add(l.key);
+      const root = this.vfx.buildLootPile(l.rare);
+      root.position.set(l.x, surfaceY(this.nav, l), l.z);
+      root.traverse((o) => (o.userData.key = l.key));
+      this.lootGroup.add(root);
+      this.lootPiles.set(l.key, { root, x: l.x, z: l.z, rare: l.rare });
+    }
+    for (const [key, v] of this.lootPiles) {
+      if (keep.has(key)) continue;
+      this.lootGroup.remove(v.root);
+      this.lootPiles.delete(key);
+      this.lootInside.delete(key);
+    }
+  }
+
+  /** Ground loot piles in the scene (tests). */
+  get lootKeys() {
+    return [...this.lootPiles.keys()];
+  }
+
+  /** Live snapshot for the corner minimap. */
+  minimapState(): MinimapState {
+    const p = this.actors.get(PLAYER_KEY);
+    const monsters: MinimapState['monsters'] = [];
+    for (const a of this.actors.values()) if (a.key !== PLAYER_KEY && a.deadT < 0 && this.isMonsterKey(a.key)) monsters.push({ x: a.pos.x, z: a.pos.z });
+    return {
+      player: p ? { x: p.pos.x, z: p.pos.z, facing: p.facing } : null,
+      monsters,
+      loot: [...this.lootPiles.values()].map((l) => ({ x: l.x, z: l.z, rare: l.rare })),
+    };
+  }
+
+  /** Camera yaw (radians) — the minimap rotates its "N" with it. */
+  get cameraYaw() {
+    return this.yaw;
+  }
+
   /** A resource node reacts to a successful (or attempted) action. */
   pulseNode(key: string) {
     const n = this.env?.nodes.find((x) => x.key === key);
@@ -381,6 +499,20 @@ export class SceneManager {
       this.tmpV.set(npc.root.position.x, npc.rig.height * heightFrac, npc.root.position.z);
     } else if (gate) {
       this.tmpV.set(gate.root.position.x, gate.labelY * Math.min(1, heightFrac), gate.root.position.z);
+    } else if (!a && isStationKey(key)) {
+      const st = this.env?.stations.find((x) => x.key === key);
+      if (!st) {
+        out.visible = false;
+        return out;
+      }
+      this.tmpV.set(st.root.position.x, st.height * Math.min(1.1, heightFrac), st.root.position.z);
+    } else if (!a && isLootKey(key)) {
+      const l = this.lootPiles.get(key);
+      if (!l) {
+        out.visible = false;
+        return out;
+      }
+      this.tmpV.set(l.x, l.root.position.y + 0.8 * heightFrac, l.z);
     } else {
       const n = this.env?.nodes.find((x) => x.key === key);
       if (!n) {
@@ -414,6 +546,7 @@ export class SceneManager {
     if (this.inputBound) this.unbindInput();
     if (this.env) this.disposeEnv(this.env);
     this.env = null;
+    this.clearLoot();
     this.vfx?.dispose();
     this.vfx = null;
     this.clearNpcs();
@@ -439,6 +572,43 @@ export class SceneManager {
   }
 
   // -------------------------------------------------------------- internals
+
+  private clearLoot() {
+    for (const v of this.lootPiles.values()) this.lootGroup.remove(v.root);
+    this.lootPiles.clear();
+    this.lootInside.clear();
+  }
+
+  private playerNearLoot(l: { x: number; z: number }) {
+    const p = this.actors.get(PLAYER_KEY);
+    return !!p && Math.hypot(p.pos.x - l.x, p.pos.z - l.z) <= LOOT_PICKUP_RADIUS;
+  }
+
+  private pickupLoot(key: string) {
+    this.lootInside.add(key);
+    if (this.opts.onLootPickup) this.opts.onLootPickup(key);
+    else this.opts.onArrive?.(key);
+  }
+
+  /** Walk-over pickup: entering a pile's radius while moving picks it up once per visit. */
+  private checkLootWalkOver(pos: { x: number; z: number }, moving: boolean) {
+    for (const [key, l] of this.lootPiles) {
+      const inside = Math.hypot(pos.x - l.x, pos.z - l.z) <= LOOT_PICKUP_RADIUS;
+      if (!inside) this.lootInside.delete(key);
+      else if (moving && !this.lootInside.has(key)) this.pickupLoot(key);
+    }
+  }
+
+  /** Ground point under an anchor key (for loot beams). */
+  private anchorGround(key: string): THREE.Vector3 | null {
+    const a = this.actors.get(key);
+    if (a) return new THREE.Vector3(a.pos.x, a.pos.y, a.pos.z);
+    const l = this.lootPiles.get(key);
+    if (l) return new THREE.Vector3(l.x, l.root.position.y, l.z);
+    const n = this.env?.nodes.find((x) => x.key === key);
+    if (n) return new THREE.Vector3(n.root.position.x, 0, n.root.position.z);
+    return null;
+  }
 
   private clearNpcs() {
     for (const n of this.npcs) this.npcGroup.remove(n.root);
@@ -591,7 +761,7 @@ export class SceneManager {
           const reach = 0.9 + target.rig.radius * target.scale;
           this.walkPlayer({ x: target.home.x + dir.x * reach, z: target.home.z + dir.z * reach }, target.key);
         }
-      } else if (this.goal?.key && !this.goal.key.startsWith('res:') && !isNpcKey(this.goal.key) && !isGateKey(this.goal.key)) {
+      } else if (this.goal?.key && !isStickyGoal(this.goal.key)) {
         // Target gone (Flee / Stop / dead): stop where we are (free roaming — no snapping back home).
         this.cancelGoal();
       }
@@ -648,6 +818,7 @@ export class SceneManager {
     if (this.gateCooldown > 0) this.gateCooldown = Math.max(0, this.gateCooldown - dt);
     for (const a of this.actors.values()) this.animateActor(a, dt, t);
     this.animateNpcs(dt, t);
+    if (this.vfx) for (const l of this.lootPiles.values()) this.vfx.animatePile(l.root, t);
     const flash = this.vfx ? this.vfx.update(dt) : 0;
     if (this.env) this.hemi.intensity = this.env.hemi[2] + flash;
 
@@ -758,6 +929,15 @@ export class SceneManager {
         this.opts.onNpc?.(key.slice(4) as NpcId);
       } else if (key && isGateKey(key)) {
         this.fireGate(key.slice(5));
+      } else if (key && isStationKey(key)) {
+        const st = this.zone ? getZoneStations(this.zone).find((x) => x.key === key) : undefined;
+        if (st) {
+          a.facing = Math.atan2(st.pos.x - a.pos.x, st.pos.z - a.pos.z);
+          this.opts.onStation?.(st.kind);
+        }
+      } else if (key && isLootKey(key)) {
+        // Reached a tapped pile; skip if walking over it already tried this visit.
+        if (!this.lootInside.has(key) && this.lootPiles.has(key)) this.pickupLoot(key);
       } else if (key) {
         if (this.activity && key === this.activity.spot) {
           this.actionActive = true;
@@ -767,6 +947,7 @@ export class SceneManager {
         this.opts.onArrive?.(key);
       }
     }
+    if (isPlayer && this.lootPiles.size) this.checkLootWalkOver(a.pos, moving);
     // Walk-into trigger: stepping inside a gate's trigger radius travels (after the spawn cooldown).
     if (isPlayer && this.zone && this.gateCooldown <= 0 && !this.gateFired) {
       const gate = findTriggeredGate(this.zone, a.pos);
@@ -799,7 +980,8 @@ export class SceneManager {
       if (p >= 1) a.attackT = -1;
       else {
         attack = p;
-        lunge = Math.sin(p * Math.PI) * 0.35;
+        // archers stand their ground; melee lunges into the swing
+        lunge = rig.activeTool === 'bow' ? 0 : Math.sin(p * Math.PI) * 0.35;
       }
     }
     let cast = -1;
@@ -955,6 +1137,16 @@ export class SceneManager {
       if (o) return this.tapGate(o.userData.gateId as string);
     }
 
+    if (this.lootPiles.size && this.opts.onGround) {
+      const lh: string | undefined = this.raycaster.intersectObjects([...this.lootPiles.values()].map((l) => l.root), true)[0]?.object.userData.key;
+      if (lh) return this.tapLoot(lh);
+    }
+    const stations = this.env?.stations ?? [];
+    if (stations.length && this.opts.onStation) {
+      const sh: string | undefined = this.raycaster.intersectObjects(stations.map((x) => x.root), true)[0]?.object.userData.key;
+      if (sh) return this.tapStation(sh);
+    }
+
     const nodes = this.env?.nodes ?? [];
     if (this.opts.onResource && nodes.length) {
       const nh = this.raycaster.intersectObjects(nodes.map((n) => n.root), true);
@@ -985,6 +1177,18 @@ export class SceneManager {
       }
     }
     if (key) return this.tapNpc(key);
+    if (this.opts.onGround) {
+      best = 40;
+      for (const lk of this.lootPiles.keys()) {
+        this.project(lk, tmp, 0.3);
+        const d = Math.hypot(tmp.x - sx, tmp.y - sy);
+        if (tmp.visible && d < best) {
+          best = d;
+          key = lk;
+        }
+      }
+      if (key) return this.tapLoot(key);
+    }
     if (this.opts.onResource) {
       best = 40;
       for (const n of nodes) {
@@ -1038,6 +1242,32 @@ export class SceneManager {
     const p = this.actors.get(PLAYER_KEY);
     if (!npc || !p) return;
     const dest = clampToWalkable(this.nav, npcTalkPoint(npc.npc, { x: p.pos.x, z: p.pos.z }));
+    this.opts.onGround?.(dest.x, dest.z);
+    this.walkPlayer(dest, key);
+    this.actionActive = false;
+    this.syncTool();
+    this.showClick(dest);
+  }
+
+  /** Tapped a ground loot pile: walk onto it; arrival reports `loot:<n>` (the game picks it up). */
+  tapLoot(key: string) {
+    const l = this.lootPiles.get(key);
+    if (!l) return;
+    // An explicit tap always gets a fresh pickup attempt (even when already standing on the pile).
+    this.lootInside.delete(key);
+    const dest = clampToWalkable(this.nav, { x: l.x, z: l.z });
+    this.opts.onGround?.(dest.x, dest.z);
+    this.walkPlayer(dest, key);
+    this.actionActive = false;
+    this.syncTool();
+    this.showClick(dest);
+  }
+
+  /** Tapped the furnace / anvil: walk to its stand point, then report onStation on arrival. */
+  tapStation(key: string) {
+    const st = this.zone ? getZoneStations(this.zone).find((x) => x.key === key) : undefined;
+    if (!st) return;
+    const dest = clampToWalkable(this.nav, st.stand);
     this.opts.onGround?.(dest.x, dest.z);
     this.walkPlayer(dest, key);
     this.actionActive = false;

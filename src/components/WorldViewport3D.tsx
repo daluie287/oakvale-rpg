@@ -4,8 +4,9 @@ import { PLAYER_KEY, SceneManager } from '../world/SceneManager.ts';
 import type { ViewportProps } from './viewportTypes.ts';
 import { UiIcon } from './Icons.tsx';
 import { NPCS } from '../engine/questData.ts';
-import { getZoneGates, getZoneNpcs } from '../world/navigation.ts';
+import { getZoneGates, getZoneNpcs, getZoneStations } from '../world/navigation.ts';
 import { gateLabel, NpcMarkerBadge } from './npcUi.tsx';
+import Minimap, { MINIMAP_SIZE, type MinimapFrame } from './Minimap.tsx';
 
 /**
  * Three.js world view with HTML overlays (hitsplats, XP drops, HP bars, names)
@@ -38,6 +39,12 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
         onResource: free ? (key) => propsRef.current.onResource?.(key) : undefined,
         onGround: free ? (x, z) => propsRef.current.onGround?.(x, z) : undefined,
         onArrive: (key) => propsRef.current.onArrive?.(key),
+        onLootPickup: (key) => {
+          const { onLoot, onArrive } = propsRef.current;
+          if (onLoot) onLoot(key);
+          else onArrive?.(key);
+        },
+        onStation: free ? (kind) => propsRef.current.onStation?.(kind) : undefined,
         walkToTarget: propsRef.current.walkToTarget,
       });
     } catch (e) {
@@ -109,6 +116,10 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
   }, [props.entities, ready]);
 
   useEffect(() => {
+    sceneRef.current?.setGroundLoot(props.groundLoot ?? []);
+  }, [props.groundLoot, ready, props.zone]);
+
+  useEffect(() => {
     sceneRef.current?.setTarget(props.targetKey);
   }, [props.targetKey, ready, props.entities]);
 
@@ -131,12 +142,21 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
       else if (ev.kind === 'death') sm.playDeath(ev.anchor);
       else if (ev.kind === 'revive') sm.revive(ev.anchor);
       else if (ev.kind === 'node') sm.pulseNode(ev.anchor);
-      else {
+      else if (ev.kind === 'arrow') {
+        if (ev.arrowVfx) sm.playArrow(ev.arrowVfx.targetKey, { hit: ev.arrowVfx.hit, relation: ev.arrowVfx.relation });
+      } else if (ev.kind === 'lootBeam') {
+        if (ev.lootBeam?.rare) sm.playLootBeam(ev.lootBeam.anchor);
+      } else {
         if (ev.spellVfx) sm.playSpell(ev.spellVfx.spellId, ev.spellVfx.targetKey);
         fxl.spawn(ev);
       }
     }
   }, [props.fx, ready]);
+
+  const sampleMinimap = (): MinimapFrame | null => {
+    const sm = sceneRef.current;
+    return sm ? { ...sm.minimapState(), yaw: sm.cameraYaw } : null;
+  };
 
   const bars = [
     ...props.entities.filter((e) => !e.dead).map((e) => ({ key: e.key, name: e.name, hp: e.hp, maxHp: e.maxHp, level: e.level, ally: e.kind === 'ally' })),
@@ -186,6 +206,39 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
             </div>
           </div>
         ))}
+        {props.onStation &&
+          getZoneStations(props.zone).map((st) => (
+            <button
+              key={st.key}
+              ref={(el) => {
+                if (el) tagRefs.current.set(st.key, { el, h: 1 });
+                else tagRefs.current.delete(st.key);
+              }}
+              className="station-label absolute left-0 top-0"
+              style={{ visibility: 'hidden' }}
+              onClick={() => sceneRef.current?.tapStation(st.key)}
+              aria-label={`Use the ${st.label}`}
+              data-testid={`station-tag-${st.kind}`}
+            >
+              {st.kind === 'furnace' ? '\u{1F525}' : '\u2692\uFE0F'} {st.label}
+            </button>
+          ))}
+        {(props.groundLoot ?? []).map((l) => (
+          <button
+            key={l.key}
+            ref={(el) => {
+              if (el) tagRefs.current.set(l.key, { el, h: 1 });
+              else tagRefs.current.delete(l.key);
+            }}
+            className={`loot-label absolute left-0 top-0 ${l.rare ? 'loot-label-rare' : ''}`}
+            style={{ visibility: 'hidden' }}
+            onClick={() => sceneRef.current?.tapLoot(l.key)}
+            aria-label={`Pick up ${l.label}`}
+          >
+            {l.rare ? '\u2728 ' : ''}
+            {l.label}
+          </button>
+        ))}
         {props.onGate &&
           getZoneGates(props.zone).map((g) => (
             <button
@@ -204,8 +257,10 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
           ))}
         <div ref={fxRootRef} className="absolute inset-0" />
       </div>
+      {props.onGround && <Minimap zone={props.zone} sample={sampleMinimap} />}
       <button
-        className="absolute top-2 right-2 w-11 h-11 rounded-md bg-black/45 border border-edge text-parch flex items-center justify-center"
+        className="absolute right-2 w-11 h-11 rounded-md bg-black/45 border border-edge text-parch flex items-center justify-center"
+        style={{ top: props.onGround ? MINIMAP_SIZE + 14 : 8 }}
         onClick={() => sceneRef.current?.resetCamera()}
         aria-label="Reset camera"
         title="Reset camera"

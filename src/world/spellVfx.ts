@@ -11,7 +11,13 @@ import * as THREE from 'three';
 import type { SpellId } from '../engine/magic.ts';
 
 /** Hard cap on simultaneous effects (oldest dropped first) — mobile-safe. */
-export const MAX_SPELL_EFFECTS = 6;
+export const MAX_SPELL_EFFECTS = 8;
+/** How long the celebratory rare-drop loot beam stands (s). */
+export const LOOT_BEAM_SECONDS = 4;
+/** Arrow flight time (s) — fast and crisp. */
+export const ARROW_FLIGHT = 0.2;
+/** Height of a loot beam pillar (world units). */
+export const LOOT_BEAM_HEIGHT = 7;
 
 type V3 = THREE.Vector3;
 
@@ -22,7 +28,8 @@ interface Part {
 }
 
 interface Effect {
-  spellId: SpellId;
+  /** Spell id, `arrow` or `lootBeam`. */
+  spellId: SpellId | 'arrow' | 'lootBeam';
   t: number;
   duration: number;
   parts: Part[];
@@ -60,6 +67,15 @@ export class SpellVfxSystem {
       // unit bolt segment: height 1 along +y, base at the origin (scaled / oriented per segment)
       bolt: new THREE.CylinderGeometry(1, 1, 1, 5, 1).translate(0, 0.5, 0),
       ray: new THREE.ConeGeometry(1, 1, 4, 1).translate(0, 0.5, 0),
+      // arrows: unit shaft / head along +z (oriented per shot)
+      arrowShaft: new THREE.CylinderGeometry(1, 1, 1, 5, 1).rotateX(Math.PI / 2),
+      arrowHead: new THREE.ConeGeometry(1, 1, 4, 1).rotateX(Math.PI / 2),
+      fletch: new THREE.BoxGeometry(1, 1, 1),
+      // loot beam pillar: open cylinder, base at the origin, unit height
+      beam: new THREE.CylinderGeometry(1, 1, 1, 16, 1, true).translate(0, 0.5, 0),
+      // ground loot pile
+      satchel: new THREE.SphereGeometry(1, 12, 9),
+      coin: new THREE.CylinderGeometry(1, 1, 0.25, 10),
     };
     this.mats = {
       arcaneCore: additive('#b9a8ff', 1),
@@ -76,6 +92,21 @@ export class SpellVfxSystem {
       flash: additive('#dffaff', 0.55),
       novaGold: additive('#ffd36a', 0.75, THREE.DoubleSide),
       novaViolet: additive('#c58cff', 0.65, THREE.DoubleSide),
+      arrowWood: new THREE.MeshBasicMaterial({ color: '#9a7448' }),
+      arrowSteel: new THREE.MeshBasicMaterial({ color: '#c8ccd2' }),
+      arrowFletch: new THREE.MeshBasicMaterial({ color: '#f2eee4' }),
+      arrowTrail: additive('#fff2c0', 0.55),
+      arrowTrailHot: additive('#ffd24a', 0.8),
+      impact: additive('#ffe7a0', 0.9),
+      dust: additive('#c8c0b0', 0.35),
+      beamGold: additive('#ffd36a', 0.5, THREE.DoubleSide),
+      beamViolet: additive('#b066ff', 0.32, THREE.DoubleSide),
+      beamCore: additive('#fff6d8', 0.75, THREE.DoubleSide),
+      pileLeather: new THREE.MeshLambertMaterial({ color: '#7a5230' }),
+      pileTie: new THREE.MeshLambertMaterial({ color: '#d4a843' }),
+      pileGold: new THREE.MeshStandardMaterial({ color: '#e0b03a', metalness: 0.7, roughness: 0.35 }),
+      pileGlow: additive('#ffe39a', 0.28),
+      pileRareGlow: additive('#c58cff', 0.4),
     };
   }
 
@@ -94,13 +125,17 @@ export class SpellVfxSystem {
    * `ground` is the y of the floor under the target.
    */
   play(spellId: SpellId, from: V3, to: V3, ground = 0) {
-    while (this.effects.length >= MAX_SPELL_EFFECTS) this.finish(this.effects[0]);
     const effect =
       spellId === 'fireball' ? this.fireball(from, to, ground)
       : spellId === 'frost_blast' ? this.frost(from, to, ground)
       : spellId === 'lightning_bolt' ? this.lightning(to, ground)
       : spellId === 'arcane_nova' ? this.nova(from, to, ground)
       : this.arcaneBolt(from, to);
+    this.add(effect);
+  }
+
+  private add(effect: Effect) {
+    while (this.effects.length >= MAX_SPELL_EFFECTS) this.finish(this.effects[0]);
     for (const p of effect.parts) {
       p.mesh.visible = false;
       p.mesh.castShadow = false;
@@ -111,6 +146,147 @@ export class SpellVfxSystem {
     }
     this.effects.push(effect);
     this.update(0);
+  }
+
+  /**
+   * A fletched arrow flies from the bow (`from`) to the target's chest (`to`) after `delay` seconds
+   * (the draw), then sparks on impact — or kicks up a little dust beside the target on a miss.
+   * `hot` (combat-triangle advantage) gives the trail a brighter gold streak.
+   */
+  playArrow(from: V3, to: V3, opts: { hit?: boolean; hot?: boolean; delay?: number; ground?: number } = {}) {
+    const delay = opts.delay ?? 0;
+    const hit = opts.hit !== false;
+    const a = from.clone();
+    const b = to.clone();
+    if (!hit) {
+      // a near miss: thud into the ground just past the target
+      const dir = this.tmp.subVectors(b, a).setY(0);
+      if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+      dir.normalize();
+      b.set(b.x + dir.x * 0.7 + dir.z * 0.35, (opts.ground ?? 0) + 0.12, b.z + dir.z * 0.7 - dir.x * 0.35);
+    }
+    const flight = ARROW_FLIGHT;
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.tmp.subVectors(b, a).normalize());
+    const lift = Math.min(0.35, a.distanceTo(b) * 0.04);
+    const pos = (u: number, out: V3) => this.arc(a, b, u, lift, out);
+    const back = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+    const parts: Part[] = [];
+    const piece = (geo: string, mat: string, offset: number, sx: number, sy: number, sz: number, roll = 0) => {
+      const mesh = this.mesh(geo, mat);
+      parts.push({
+        mesh,
+        update: (t, m) => {
+          const u = (t - delay) / flight;
+          if (u < 0 || u > 1) return false;
+          pos(u, m.position);
+          m.position.addScaledVector(back, -offset);
+          m.quaternion.copy(q);
+          if (roll) m.rotateZ(roll);
+          m.scale.set(sx, sy, sz);
+        },
+      });
+    };
+    piece('arrowShaft', 'arrowWood', -0.32, 0.014, 0.014, 0.7);
+    piece('arrowHead', 'arrowSteel', 0.06, 0.03, 0.03, 0.1);
+    piece('fletch', 'arrowFletch', -0.6, 0.006, 0.07, 0.12);
+    piece('fletch', 'arrowFletch', -0.6, 0.006, 0.07, 0.12, Math.PI / 2);
+    for (let i = 0; i < 3; i++) {
+      const lag = 0.03 * (i + 1);
+      const mesh = this.mesh('orb', opts.hot ? 'arrowTrailHot' : 'arrowTrail');
+      parts.push({
+        mesh,
+        update: (t, m) => {
+          const u = (t - delay - lag) / flight;
+          if (u < 0 || u > 1) return false;
+          pos(u, m.position);
+          m.position.addScaledVector(back, 0.55);
+          m.scale.setScalar(0.045 * (1 - i / 3.5));
+        },
+      });
+    }
+    const end = delay + flight;
+    if (hit) {
+      parts.push(this.burst(b, end, 0.2, 'impact', 0.32));
+      parts.push(...this.particles(b, end, 0.3, 'impact', 6, 1.8, 1.1, 0.035));
+    } else {
+      parts.push(this.burst(b, end, 0.3, 'dust', 0.28));
+    }
+    this.add({ spellId: 'arrow', t: 0, duration: end + 0.32, parts });
+  }
+
+  /**
+   * Celebratory rare-drop beam: a tall gold core inside a soft violet pillar with shimmer rings
+   * spiralling up, standing for LOOT_BEAM_SECONDS (grows in, then thins out). `at` = ground point.
+   */
+  playLootBeam(at: V3) {
+    const parts = this.beamParts(at, (t) => {
+      const grow = easeOut(t / 0.35);
+      const fade = t > LOOT_BEAM_SECONDS - 0.6 ? 1 - (t - (LOOT_BEAM_SECONDS - 0.6)) / 0.6 : 1;
+      return Math.max(0, Math.min(grow, fade));
+    });
+    parts.push(this.burst(at.clone().setY(at.y + 0.5), 0, 0.45, 'beamGold', 1.2));
+    parts.push(...this.particles(at.clone().setY(at.y + 0.3), 0, 1.2, 'beamCore', 10, 0.8, 3.2, 0.05));
+    this.add({ spellId: 'lootBeam', t: 0, duration: LOOT_BEAM_SECONDS, parts });
+  }
+
+  /** Running loot beams (tests). */
+  get beamCount() {
+    return this.effects.filter((e) => e.spellId === 'lootBeam').length;
+  }
+
+  /** Running arrows (tests). */
+  get arrowCount() {
+    return this.effects.filter((e) => e.spellId === 'arrow').length;
+  }
+
+  /**
+   * A ground loot pile: leather satchel + coins with a soft shimmer; rare piles keep a pulsing loot
+   * beam. Plain meshes over the shared resources (nothing to dispose per pile; no shadows).
+   * Animate with `animatePile`.
+   */
+  buildLootPile(rare: boolean): THREE.Group {
+    const g = new THREE.Group();
+    g.userData.rare = rare;
+    const add = (geo: string, mat: string, x: number, y: number, z: number, sx: number, sy = sx, sz = sx) => {
+      const m = this.mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.scale.set(sx, sy, sz);
+      m.castShadow = false;
+      m.receiveShadow = false;
+      g.add(m);
+      return m;
+    };
+    add('satchel', 'pileLeather', 0, 0.16, 0, 0.2, 0.17, 0.17);
+    add('satchel', 'pileTie', 0, 0.31, 0, 0.06, 0.04, 0.06);
+    add('coin', 'pileGold', 0.22, 0.03, 0.08, 0.07, 0.25, 0.07);
+    add('coin', 'pileGold', 0.25, 0.08, 0.04, 0.07, 0.25, 0.07);
+    add('coin', 'pileGold', -0.2, 0.03, 0.12, 0.07, 0.25, 0.07);
+    const glow = add('orb', rare ? 'pileRareGlow' : 'pileGlow', 0, 0.2, 0, 0.45);
+    glow.userData.shimmer = true;
+    if (rare) {
+      const beam = new THREE.Group();
+      beam.userData.beam = true;
+      for (const p of this.beamParts(new THREE.Vector3(), () => 0.75)) {
+        p.mesh.castShadow = false;
+        p.mesh.userData.update = p.update;
+        beam.add(p.mesh);
+      }
+      g.add(beam);
+    }
+    return g;
+  }
+
+  /** Per-frame shimmer / beam pulse for a pile built by buildLootPile. */
+  animatePile(pile: THREE.Group, t: number) {
+    for (const c of pile.children) {
+      if (c.userData.shimmer) c.scale.setScalar(0.42 + 0.06 * Math.sin(t * 4 + pile.id));
+      if (c.userData.beam) {
+        for (const m of c.children) {
+          const up = m.userData.update as Part['update'] | undefined;
+          if (up) m.visible = up(t, m as THREE.Mesh) !== false;
+        }
+      }
+    }
   }
 
   /** Advance all effects; returns the extra scene light to add this frame (lightning flash). */
@@ -267,6 +443,62 @@ export class SpellVfxSystem {
           m.position.set(p0.x + v.x * tt, p0.y + v.y * tt, p0.z + v.z * tt);
           m.rotation.set(tt * 6, tt * 4, 0);
           m.scale.setScalar(size * (1 - u));
+        },
+      });
+    }
+    return parts;
+  }
+
+  /**
+   * Loot beam pillar parts at ground point `at`: gold core, violet outer pillar and three shimmer rings
+   * rising and rotating. `strength(t)` (0..1) scales the pillar's width (fade by scale, shared materials).
+   */
+  private beamParts(at: V3, strength: (t: number) => number): Part[] {
+    const x = at.x;
+    const y = at.y;
+    const z = at.z;
+    const H = LOOT_BEAM_HEIGHT;
+    const parts: Part[] = [
+      {
+        mesh: this.mesh('beam', 'beamViolet'),
+        update: (t, m) => {
+          const s = strength(t);
+          if (s <= 0.001) return false;
+          m.position.set(x, y, z);
+          m.rotation.y = t * 0.8;
+          m.scale.set(0.42 * s * (1 + 0.06 * Math.sin(t * 6)), H, 0.42 * s * (1 + 0.06 * Math.sin(t * 6)));
+        },
+      },
+      {
+        mesh: this.mesh('beam', 'beamGold'),
+        update: (t, m) => {
+          const s = strength(t);
+          if (s <= 0.001) return false;
+          m.position.set(x, y, z);
+          m.scale.set(0.2 * s, H * 0.92, 0.2 * s);
+        },
+      },
+      {
+        mesh: this.mesh('beam', 'beamCore'),
+        update: (t, m) => {
+          const s = strength(t);
+          if (s <= 0.001) return false;
+          m.position.set(x, y, z);
+          m.scale.set(0.07 * s * (1 + 0.25 * Math.sin(t * 11)), H * 0.85, 0.07 * s * (1 + 0.25 * Math.sin(t * 11)));
+        },
+      },
+    ];
+    for (let i = 0; i < 3; i++) {
+      parts.push({
+        mesh: this.mesh('thinRing', i === 1 ? 'novaViolet' : 'beamGold'),
+        update: (t, m) => {
+          const s = strength(t);
+          if (s <= 0.001) return false;
+          const u = (t * 0.45 + i / 3) % 1;
+          m.position.set(x, y + 0.2 + u * H * 0.6, z);
+          m.rotation.set(0.25 * Math.sin(t * 2 + i), t * 2.4 + i, 0);
+          const r = (0.55 - u * 0.3) * s;
+          m.scale.set(r, 1, r);
         },
       });
     }

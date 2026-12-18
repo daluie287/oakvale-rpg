@@ -11,7 +11,7 @@ import { basic, box, cachedGeo, capsule, cone, cyl, mesh, smat, sphere } from '.
 
 // ------------------------------------------------------------------ public types
 
-export type ToolKind = 'sword' | 'staff' | 'axe' | 'pickaxe' | 'rod';
+export type ToolKind = 'sword' | 'staff' | 'bow' | 'axe' | 'pickaxe' | 'rod';
 
 export interface GearTints {
   weapon?: TierId;
@@ -22,6 +22,10 @@ export interface GearTints {
   pickaxe?: TierId;
   /** A Magic Staff is wielded (glow colour of its crystal orb); replaces the sword. */
   staff?: string;
+  /** A bow is wielded (wood / limb colour); replaces the sword and draws on ranged attacks. */
+  bow?: string;
+  /** Optional rune-inlay glow on the bow limbs (Magic Bow). */
+  bowGlow?: string;
 }
 
 /** Named parts the animator knows how to move. */
@@ -63,6 +67,21 @@ export interface Rig {
   activeTool?: ToolKind | null;
   /** Glowing crystal orb at the tip of a wielded Magic Staff (pulses while casting). */
   orb?: THREE.Object3D;
+  /** Wielded bow's animated string (nock point pulled back on a ranged attack). */
+  bowRig?: BowRig;
+  /** Current bow draw 0..1 (0 = relaxed). */
+  bowDraw?: number;
+}
+
+/** Bow string halves + nocked arrow, re-oriented every frame from the nock position. */
+export interface BowRig {
+  top: THREE.Mesh;
+  bottom: THREE.Mesh;
+  arrow: THREE.Object3D;
+  tipTop: THREE.Vector3;
+  tipBottom: THREE.Vector3;
+  /** Nock z at rest (string straight between the tips). */
+  restZ: number;
 }
 
 export interface RigPose {
@@ -177,14 +196,29 @@ function m(geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z 
 
 const S = (c: string, rough = 0.8) => smat(c, { rough });
 const metal = (c: string) => smat(c, { rough: 0.38, metal: 0.55 });
-/** Per-tier emissive sheen so high tiers read at a glance on a small phone screen (Rune glows cyan). */
-const TIER_SHEEN: Record<TierId, number> = { bronze: 0.04, iron: 0.03, steel: 0.06, mithril: 0.14, adamant: 0.2, rune: 0.34 };
-/** Polished armour plate for a tier colour: brighter metal + a faint self-lit sheen of the same hue. */
+/**
+ * Weathered forged-metal finish per tier: high metalness, mid roughness and (almost) no self-glow, so
+ * high tiers read as dark, grounded metal (Rune slate-teal, Adamant forest-slate, Mithril steel-blue)
+ * instead of bright plastic. Emissive stays ≤ 0.04 on every armour plate.
+ */
+export const ARMOR_FINISH: Record<TierId, { metal: number; rough: number; sheen: number }> = {
+  bronze: { metal: 0.72, rough: 0.42, sheen: 0 },
+  iron: { metal: 0.74, rough: 0.42, sheen: 0 },
+  steel: { metal: 0.76, rough: 0.36, sheen: 0 },
+  mithril: { metal: 0.78, rough: 0.38, sheen: 0.02 },
+  adamant: { metal: 0.8, rough: 0.38, sheen: 0.03 },
+  rune: { metal: 0.82, rough: 0.34, sheen: 0.04 },
+};
+const DEFAULT_FINISH = { metal: 0.74, rough: 0.4, sheen: 0 };
+/** Forged armour plate for a tier colour (non-tier colours — NPC kit — get a plain weathered finish). */
 export function armorMetal(c: string): THREE.MeshStandardMaterial {
   const tier = TIERS.find((t) => TIER_INFO[t].color === c);
-  const sheen = tier ? TIER_SHEEN[tier] : 0.05;
-  return smat(c, { rough: 0.26, metal: 0.72, emissive: c, emissiveIntensity: sheen });
+  const f = tier ? ARMOR_FINISH[tier] : DEFAULT_FINISH;
+  return f.sheen > 0 ? smat(c, { rough: f.rough, metal: f.metal, emissive: c, emissiveIntensity: f.sheen }) : smat(c, { rough: f.rough, metal: f.metal });
 }
+/** Dark gunmetal / charcoal trim (gorgets, rims, shield bosses) that grounds the plate colours. */
+export const GUNMETAL = '#2b2f34';
+const gunmetal = () => smat(GUNMETAL, { rough: 0.4, metal: 0.8 });
 const cloth = (c: string) => smat(c, { rough: 0.92, side: THREE.DoubleSide });
 const DARK = '#0b0806';
 const WOOD = '#6a4a2a';
@@ -314,6 +348,67 @@ export function magicStaffGroup(glow: string): { group: THREE.Group; orb: THREE.
   return { group: g, orb };
 }
 
+/**
+ * Sculpted recurve bow (built along +y, grip at the origin, limbs curving back towards the archer at
+ * -z): tinted wooden limbs, leather grip wrap, gunmetal tip caps, an animated two-part string and a
+ * nocked arrow shown while drawing. `bowGlow` adds a thin rune inlay along the limbs (Magic Bow).
+ */
+export function bowGroup(color: string, bowGlow?: string): { group: THREE.Group; rig: BowRig } {
+  const g = holder(0);
+  const limb = smat(color, { rough: 0.62, metal: 0.05 });
+  const upper: P3[] = [[0, 0.06, 0.03], [0, 0.3, 0.01], [0, 0.5, -0.07], [0, 0.6, -0.14]];
+  const lower: P3[] = upper.map(([x, y, z]) => [x, -y, z]);
+  g.add(m(taperTube('bowLimbU', upper, 0.027, 0.011, 12, 7), limb));
+  g.add(m(taperTube('bowLimbL', lower, 0.027, 0.011, 12, 7), limb));
+  g.add(m(cap(0.033, 0.13), S('#3a2416', 0.9), 0, 0, 0.025)); // leather grip
+  for (const y of [-0.075, 0.075]) g.add(m(torus(0.034, 0.008), gunmetal(), 0, y, 0.025).rotateX(Math.PI / 2));
+  for (const y of [0.6, -0.6]) g.add(m(sph(0.018), gunmetal(), 0, y, -0.14));
+  if (bowGlow) {
+    const inlay = basic(bowGlow, 0.85);
+    g.add(m(taperTube('bowInlayU', upper.slice(0, 3).map(([x, y, z]) => [x, y, z + 0.024] as P3), 0.006, 0.004, 8, 4), inlay));
+    g.add(m(taperTube('bowInlayL', lower.slice(0, 3).map(([x, y, z]) => [x, y, z + 0.024] as P3), 0.006, 0.004, 8, 4), inlay));
+  }
+  const strGeo = cachedGeo('ch:bowString', () => new THREE.CylinderGeometry(1, 1, 1, 4, 1).translate(0, 0.5, 0));
+  const strMat = S('#e8e0c8', 0.6);
+  const top = m(strGeo, strMat);
+  const bottom = m(strGeo, strMat);
+  g.add(top, bottom);
+  // nocked arrow: shaft along +z (towards the target) from the nock, steel head, three fletchings
+  const arrow = new THREE.Group();
+  arrow.add(m(taper(0.008, 0.008, 0.66, 5), S('#8a6a42', 0.8), 0, 0, 0.33).rotateX(Math.PI / 2));
+  arrow.add(m(spike(0.022, 0.07), gunmetal(), 0, 0, 0.69).rotateX(Math.PI / 2));
+  for (let i = 0; i < 3; i++) {
+    const f = m(box(0.004, 0.035, 0.09), S('#e8e4dc', 0.9), 0, 0, 0.06);
+    f.rotation.z = (i / 3) * Math.PI * 2;
+    f.position.set(Math.sin(f.rotation.z) * -0.016, Math.cos(f.rotation.z) * 0.016, 0.06);
+    arrow.add(f);
+  }
+  arrow.visible = false;
+  g.add(arrow);
+  const rig: BowRig = { top, bottom, arrow, tipTop: new THREE.Vector3(0, 0.6, -0.14), tipBottom: new THREE.Vector3(0, -0.6, -0.14), restZ: -0.14 };
+  poseBow(g, rig, 0, 0);
+  return { group: g, rig };
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+const tmpA = new THREE.Vector3();
+const tmpB = new THREE.Vector3();
+
+/** Pose a bow: `raise` 0..1 tilts it from hanging at the side to upright at full aim; `draw` pulls the string. */
+function poseBow(holderGroup: THREE.Object3D, b: BowRig, raise: number, draw: number) {
+  holderGroup.rotation.x = raise * (Math.PI / 2);
+  const nockZ = b.restZ - 0.32 * draw;
+  for (const [seg, tip] of [[b.top, b.tipTop], [b.bottom, b.tipBottom]] as const) {
+    tmpA.set(0, 0, nockZ).sub(tip);
+    const len = tmpA.length();
+    seg.position.copy(tip);
+    seg.quaternion.setFromUnitVectors(UP, tmpB.copy(tmpA).normalize());
+    seg.scale.set(0.0045, len, 0.0045);
+  }
+  b.arrow.visible = draw > 0.02;
+  b.arrow.position.set(0, 0, nockZ);
+}
+
 function hammerGroup(color: string): THREE.Group {
   const g = holder(0.55);
   g.add(m(taper(0.03, 0.036, 1.35), S('#4a2e16', 0.9), 0, 0.45, 0));
@@ -369,7 +464,7 @@ function rodGroup(): THREE.Group {
   return g;
 }
 
-function kiteShield(color: string, trim = '#d4a843'): THREE.Group {
+function kiteShield(color: string, trim = GUNMETAL): THREE.Group {
   const g = new THREE.Group();
   const geo = extrude('kite', () => {
     const s = new THREE.Shape();
@@ -531,7 +626,9 @@ export function buildHumanoid(o: HumanOpts): Rig {
       // plate ridge, chest plate & gold-trimmed gorget
       chest.add(m(box(0.025, 0.42, 0.02), armorMetal(o.armor), 0, 0.25, 0.18 * bulk));
       chest.add(m(sph(0.16), armorMetal(o.armor), 0, 0.34, 0.08 * bulk, 1.35 * bulk, 0.9, 0.62));
-      chest.add(m(torus(0.11, 0.028), metal(GOLD), 0, 0.53, 0, 1, 0.75, 1).rotateX(Math.PI / 2));
+      chest.add(m(torus(0.11, 0.028), gunmetal(), 0, 0.53, 0, 1, 0.75, 1).rotateX(Math.PI / 2));
+      // charcoal plate seams across the chest and a dark rim at the waist
+      chest.add(m(torus(0.215, 0.014), gunmetal(), 0, 0.1, 0, bulk, 0.72 * bulk, 1).rotateX(Math.PI / 2));
     }
     const belt = m(torus(0.205, 0.03), S('#4a3220', 0.7), 0, 0, 0, bulk, 0.72 * bulk, 1);
     belt.rotation.x = Math.PI / 2;
@@ -656,6 +753,7 @@ export function buildHumanoid(o: HumanOpts): Rig {
     } else {
       head.add(m(partialSphere(0.2, Math.PI * 0.64), hm, 0, 0.0, 0));
       head.add(m(cyl(0.198, 0.19, 0.17, 14), hm, 0, -0.07, 0));
+      head.add(m(torus(0.197, 0.014), gunmetal(), 0, -0.155, 0).rotateX(Math.PI / 2)); // dark forged rim
       head.add(m(box(0.24, 0.022, 0.02), basic(DARK), 0, 0.02, 0.196));
       head.add(m(box(0.03, 0.15, 0.025), hm, 0, -0.06, 0.2));
       if (o.helm.crest) head.add(m(sph(0.08), S(o.helm.crest, 0.6), 0, 0.2, -0.02, 0.25, 0.7, 1.6));
@@ -779,19 +877,24 @@ export function buildAdventurer(gear: GearTints, palette: { shirt?: string; hair
     const staff = magicStaffGroup(gear.staff);
     tools.staff = staff.group;
     rig.orb = staff.orb;
+  } else if (gear.bow) {
+    const bow = bowGroup(gear.bow, gear.bowGlow);
+    tools.bow = bow.group;
+    rig.bowRig = bow.rig;
+    rig.bowDraw = 0;
   } else if (gear.weapon) tools.sword = swordGroup(TIER_INFO[gear.weapon].color);
   for (const t of Object.values(tools)) if (t) hand.add(t);
   rig.tools = tools;
-  rig.hasWeapon = !!gear.weapon || !!gear.staff;
+  rig.hasWeapon = !!gear.weapon || !!gear.staff || !!gear.bow;
   finalize(rig);
   showTool(rig, null);
   return rig;
 }
 
-/** Show exactly one hand tool (null = the wielded staff / sword, else an empty hand). */
+/** Show exactly one hand tool (null = the wielded staff / bow / sword, else an empty hand). */
 export function showTool(rig: Rig, kind: ToolKind | null): void {
   if (!rig.tools) return;
-  const want: ToolKind | null = kind ?? (rig.tools.staff ? 'staff' : rig.tools.sword ? 'sword' : null);
+  const want: ToolKind | null = kind ?? (rig.tools.staff ? 'staff' : rig.tools.bow ? 'bow' : rig.tools.sword ? 'sword' : null);
   for (const [k, obj] of Object.entries(rig.tools) as [ToolKind, THREE.Object3D | undefined][]) if (obj) obj.visible = k === want;
   rig.activeTool = want;
 }
@@ -1146,6 +1249,27 @@ function animateHumanoid(r: Rig, p: RigPose, breath: number) {
   }
 
   const cast = p.cast ?? -1;
+  const bow = r.activeTool === 'bow' && r.bowRig ? r.bowRig : null;
+  let bowRaise = 0;
+  let bowDraw = 0;
+  if (bow && p.attack >= 0 && cast < 0) {
+    // Bow shot: raise the bow upright (0–0.18), draw the string back (→0.56), crisp release, settle.
+    const k = clamp01(p.attack);
+    const raise = k < 0.18 ? smooth(k / 0.18) : k < 0.66 ? 1 : 1 - smooth((k - 0.66) / 0.34);
+    bowRaise = raise;
+    bowDraw = k < 0.18 ? 0 : k < 0.56 ? easeOut((k - 0.18) / 0.38) : k < 0.6 ? 1 - (k - 0.56) / 0.04 : 0;
+    armRx = lerp(armRx, -1.5, raise);
+    elbowR = lerp(elbowR, -0.04, raise);
+    armRz = lerp(armRz, 0.02, raise);
+    // the draw hand pulls back to the cheek, then springs forward a touch on release
+    const recoil = k >= 0.56 && k < 0.7 ? Math.sin(((k - 0.56) / 0.14) * Math.PI) * 0.25 : 0;
+    armLx = lerp(armLx, -1.45 + recoil, raise);
+    elbowL = lerp(elbowL, -0.6 - 1.15 * bowDraw, raise);
+    armLz = lerp(armLz, -0.35, raise);
+    spineY = 0.32 * raise;
+    headY = -0.25 * raise;
+    kneeBias = 0.06 * raise;
+  }
   if (cast >= 0) {
     // Staff raise: lift the staff high overhead (wind-up), thrust it towards the target, settle.
     const k = clamp01(cast);
@@ -1172,7 +1296,7 @@ function animateHumanoid(r: Rig, p: RigPose, breath: number) {
     spineX -= 0.12 * Math.sin(k * Math.PI);
     headY = 0;
     if (r.orb) r.orb.scale.setScalar(1 + 0.9 * Math.sin(k * Math.PI));
-  } else if (p.attack >= 0) {
+  } else if (p.attack >= 0 && !bow) {
     const k = clamp01(p.attack);
     const restX = armRx;
     const restE = elbowR;
@@ -1299,6 +1423,10 @@ function animateHumanoid(r: Rig, p: RigPose, breath: number) {
   }
   r.chest?.scale.set(1 + breath * 0.012, 1 + breath * 0.018, 1 + breath * 0.02);
   if (r.orb && cast < 0) r.orb.scale.setScalar(1 + 0.08 * Math.sin(p.t * 3 + p.idlePhase));
+  if (r.bowRig && r.tools?.bow) {
+    poseBow(r.tools.bow, r.bowRig, bowRaise, bowDraw);
+    r.bowDraw = bowDraw;
+  }
   r.body.position.y = p.moving ? lift * 0.045 : breath * 0.008 - kneeBias * 0.12;
   if (r.cape) {
     r.cape.rotation.x = 0.08 - spineX * 0.6 + (p.moving ? 0.38 + lift * 0.1 : 0.04 * Math.sin(p.t * 1.3 + p.idlePhase));

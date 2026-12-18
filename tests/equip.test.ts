@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { equip, unequip } from '../src/engine/economy.ts';
 import { emptyInventory, INVENTORY_SIZE, type Inventory } from '../src/engine/inventory.ts';
-import { EQUIP_SLOTS, getItem, type EquipSlot } from '../src/engine/items.ts';
+import { ARMOUR_SLOTS, EQUIP_SLOTS, getItem, type ArmourSlot } from '../src/engine/items.ts';
 import { gearBonuses, newPlayer, type Player } from '../src/engine/player.ts';
 import { xpForLevel, type SkillId } from '../src/engine/xp.ts';
 
@@ -28,8 +28,8 @@ function owned(p: Player): string[] {
   return out.sort();
 }
 
-const BRONZE: Record<EquipSlot, string> = { weapon: 'bronze_weapon', shield: 'bronze_shield', helm: 'bronze_helm', body: 'bronze_body', legs: 'bronze_legs' };
-const IRON: Record<EquipSlot, string> = { weapon: 'iron_weapon', shield: 'iron_shield', helm: 'iron_helm', body: 'iron_body', legs: 'iron_legs' };
+const BRONZE: Record<ArmourSlot, string> = { weapon: 'bronze_weapon', shield: 'bronze_shield', helm: 'bronze_helm', body: 'bronze_body', legs: 'bronze_legs' };
+const IRON: Record<ArmourSlot, string> = { weapon: 'iron_weapon', shield: 'iron_shield', helm: 'iron_helm', body: 'iron_body', legs: 'iron_legs' };
 
 describe('equip / unequip across all five slots', () => {
   it('equips weapon, shield, helm, body and legs from the bag, then unequips them back', () => {
@@ -44,7 +44,7 @@ describe('equip / unequip across all five slots', () => {
     }
     expect(p.inventory.every((s) => s === null)).toBe(true);
     // Bonuses reflect every worn piece.
-    const want = EQUIP_SLOTS.reduce((b, s) => {
+    const want = ARMOUR_SLOTS.reduce((b, s) => {
       const bon = getItem(BRONZE[s]).bonuses!;
       return { att: b.att + bon.att, str: b.str + bon.str, def: b.def + bon.def };
     }, { att: 0, str: 0, def: 0 });
@@ -52,7 +52,7 @@ describe('equip / unequip across all five slots', () => {
     expect(gearBonuses(p).def).toBeGreaterThan(0);
     expect(owned(p)).toEqual(before);
 
-    for (const slot of EQUIP_SLOTS) {
+    for (const slot of ARMOUR_SLOTS) {
       const r = unequip(p, slot);
       expect(r.ok, r.message).toBe(true);
       expect(r.player.equipment[slot]).toBeUndefined();
@@ -65,13 +65,13 @@ describe('equip / unequip across all five slots', () => {
   });
 
   it('swapping returns the previously worn item to the exact bag slot, for every slot', () => {
-    const at: Record<EquipSlot, number> = { weapon: 2, shield: 5, helm: 9, body: 14, legs: 20 };
+    const at: Record<ArmourSlot, number> = { weapon: 2, shield: 5, helm: 9, body: 14, legs: 20 };
     let p = player(
-      { inventory: bag(Object.fromEntries(EQUIP_SLOTS.map((s) => [at[s], IRON[s]]))), equipment: { ...BRONZE } },
+      { inventory: bag(Object.fromEntries(ARMOUR_SLOTS.map((s) => [at[s], IRON[s]]))), equipment: { ...BRONZE } },
       { attack: 5, defence: 5 },
     );
     const before = owned(p);
-    for (const slot of EQUIP_SLOTS) {
+    for (const slot of ARMOUR_SLOTS) {
       const r = equip(p, at[slot]);
       expect(r.ok, r.message).toBe(true);
       expect(r.player.equipment[slot]).toBe(IRON[slot]);
@@ -112,7 +112,7 @@ describe('equip requirements and failures', () => {
     const full = emptyInventory().map(() => ({ id: 'logs', qty: 1 }));
     expect(full).toHaveLength(INVENTORY_SIZE);
     const p = player({ inventory: full, equipment: { ...BRONZE } });
-    for (const slot of EQUIP_SLOTS) {
+    for (const slot of ARMOUR_SLOTS) {
       const r = unequip(p, slot);
       expect(r.ok).toBe(false);
       expect(r.message).toBe('Your inventory is full.');

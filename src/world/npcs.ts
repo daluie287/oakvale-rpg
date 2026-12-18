@@ -1,5 +1,5 @@
 /**
- * Sculpted quest NPCs (Elder Rowan, Blacksmith Borin, Banker Maren, Archmage Lyra, Warden Kael):
+ * Sculpted quest NPCs (Elder Rowan, Blacksmith Borin, Banker Maren, Archmage Lyra, Warden Kael, Master Thorne):
  * distinct outfits built from the shared humanoid rig plus a few hero props (anvil, bank chest).
  * Geometry & materials go through the builders.ts caches (freed by disposeCaches()).
  *
@@ -41,6 +41,12 @@ export function buildNpcRig(id: NpcId): Rig {
     case 'lyra':
       // violet wizard robe, pointed hat, glowing staff
       return buildHumanoid({ skin: '#f0cfb4', tunic: '#5a2a8a', pants: '#3a1a5a', robe: '#6a32a8', hat: '#4a1f7a', hair: '#e8d8f8', weapon: { kind: 'staff', glow: '#c08cff' } });
+    case 'master_thorne':
+      // grizzled slayer: oxblood leather armour, dark cloak, grey beard, notched sword
+      return buildHumanoid({
+        skin: '#b88a68', tunic: '#3a2a22', pants: '#2a2018', armor: '#4a2a24', armorLegs: '#3a2420', boots: '#1a1410',
+        hair: '#5a5a5a', beard: '#6a6a6a', cape: '#2a1a1a', weapon: { kind: 'sword', color: '#8a9098' }, bulk: 1.1,
+      });
     case 'kael':
       // dark steel plate, horned helm, crimson cloak, sword & shield
       return buildHumanoid({

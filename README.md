@@ -57,18 +57,39 @@ Controls (v2 free tap-to-walk):
 
 New adventurers start with **500 GP** — enough for a Bronze (120 gp) or Iron (350 gp) pickaxe from the General Store.
 
+## What's new in v4 (4.0.0)
+
+- **Smithing (11 skills)**: smelt ores into bars at Blacksmith Borin's sculpted **furnace** and forge gear & pickaxes at
+  his **anvil** (Oakvale Farm). Tap either in 3D (or its button in 2D) to walk over and open **Skills ▸ Smithing**:
+  *Smelt Ores → Bars* (ores needed / owned, level, XP) and *Forge Gear* (Bronze → Rune tier filter, bar cost, stat preview).
+- **Ranged & the combat triangle**: bows (Shortbow → Magic Bow, Gear & Shop ▸ Bows) draw and loose 3D arrows.
+  Melee beats Ranged, Ranged beats Magic, Magic beats Melee — every monster card shows e.g. `Melee · Weak: Magic` and
+  ▲ / ◆ / ▼ for your current weapon; the target panel shows Advantage / Neutral / Disadvantage for your weapon and spells.
+- **Rare drops & loot**: a 6th **Accessory** slot (Amulet of Power, Ring of Fortune), mining gems and chase drops get a
+  tall gold-violet **loot beam** and a *Rare drop!* banner. Toggle **Auto-Loot** in the World tab: off leaves glowing
+  loot piles on the ground (rare ones keep their beam) — tap one, or walk onto it, to pick it up.
+- **Slayer**: talk to **Master Thorne** for a task ("Slay 8 Lesser Demons"), build a streak for Slayer Points and spend
+  them in his reward shop: Slayer Helm (35), Antique XP Lamp (20), Rare Drop Charm (40). The task shows under the quest
+  tracker and in the Quest & Slayer Journal.
+- **Darker Rune**: high-tier armour is now dark, weathered metal (Rune slate-teal, Adamant forest-slate, Mithril
+  steel-blue) with gunmetal trim instead of a bright glow.
+- **Minimap**: a live corner map (river, bridge, NPCs, monsters, resources, gates, loot pings, your facing arrow) that
+  turns with the camera; ↻ (reset camera) sits just below it.
+- **Retro sound**: procedural Web Audio SFX (sword hits, bow twangs, per-spell sounds, skilling clinks, loot & level-up
+  fanfares). Toggle **SFX / MUTE** in the top bar; audio starts on your first tap (iOS).
+
 ## Game overview
 
 | Feature | Details |
 | --- | --- |
-| Skills | Attack, Strength, Defence, Hitpoints (starts at 10), Woodcutting, Fishing, Cooking, Mining, **Magic** — classic exponential XP curve, ~3× faster |
+| Skills | Attack, Strength, Defence, Hitpoints (starts at 10), Woodcutting, Fishing, Cooking, Mining, Magic, **Smithing**, **Ranged** — classic exponential XP curve, ~3× faster |
 | Magic | Mana (10 + 2 × Magic level + staff bonus) regenerates over time. Spells: Arcane Bolt (Lv 1), Fireball (10), Frost Blast (20, chills), Lightning Bolt (30), Arcane Nova (40); each awards Magic + Hitpoints XP. Staves: Apprentice (Magic 1), Elemental (20), Runic (35) add Magic accuracy and Mana |
 | Quests | Oakvale Stew, Borin's Forge, Trial of the Elements, Echoes of the Crypt, Bane of the Lesser Demon — 9 Quest Points total |
 | Mining | Copper (Lv 1, ~15 gp) · Iron (15, ~35 gp) · Coal (30, ~65 gp) · Mithril (45, ~120 gp) · Adamantite (60, ~230 gp) · Runite (75, ~450 gp). Needs a pickaxe: Bronze 1.15× · Iron 1.30× · Steel 1.50× · Mithril 1.75× · Rune 2.10× swing speed. The best pickaxe you own (bag or bank) whose level you meet is used automatically |
 | World | Every zone has a river (water / dark canal / lava) with a plank, stone or basalt bridge, layered swaying trees, metallic ore boulders and rippling fishing spots — all tappable in 3D and 2D |
 | Combat | 1.8 s ticks, accuracy vs defence rolls, Accurate / Aggressive / Defensive styles, red & blue hitsplats, XP drops, auto-eat < 40 %, flee, safe respawn |
 | Zones | Oakvale Farm → Goblin Woods → Barrows Crypt → Ashen Peak (boss: Emberfang the Wyrm, Lv 45) |
-| Items | 28-slot inventory (stackables stack), unlimited bank, 5 equipment slots, Bronze → Iron → Steel → Mithril → Adamant → Runite |
+| Items | 28-slot inventory (stackables stack), unlimited bank, 6 equipment slots (incl. Accessory), Bronze → Iron → Steel → Mithril → Adamant → Runite |
 | Shop | Oakvale General Store & Smithy: buy pickaxes, gear and food; sell loot and ore at 50 % value |
 | Saves | v1 saves migrate automatically (missing `mining` → 0 XP / Lv 1); the server re-sanitizes stored saves at startup so the leaderboard Total Level includes all 8 skills |
 | Level 20 boost | One-time, on load: the `daluie` account (any case / surrounding spaces), or any account opened with `?boost=20`, gets every skill raised to at least Lv 20 and full HP; GP, items and gear are untouched. Guarded by `flags.boost20` on the save, so it never re-applies (`src/engine/boost.ts`, `src/lib/enterGame.ts`) |
@@ -81,7 +102,7 @@ New adventurers start with **500 GP** — enough for a Bronze (120 gp) or Iron (
   Arcane Nova shockwave rings with a starburst. Shared geometries / materials, scale-based fades, ≤ 6 concurrent
   effects, cleared on zone switch and disposed on unmount; the 2D fallback plays a matching CSS orb / bolt + burst.
 - **Hero gear**: helm, platebody (with chest plate & pauldrons), platelegs (knee guards), shield and sword all take
-  their tier colour with a per-tier metallic sheen — Rune glows bright cyan, Adamant reads dark forest green. A Magic
+  their tier colour (v4: dark weathered metal with gunmetal trim — no glow). A Magic
   Staff replaces the sword with a sculpted staff and glowing crystal orb, and casting plays a staff-raise animation.
 - **Zone gates**: sculpted stone archways (pillars, lintel & keystone, hanging lantern, portal shimmer, wooden
   signpost) with floating HTML labels; only the two pillars cast shadows and they are nav blockers.

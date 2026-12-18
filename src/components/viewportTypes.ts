@@ -1,14 +1,20 @@
 import type { NpcMarker } from '../engine/quests.ts';
 import type { GearTints } from '../world/characters.ts';
-import type { NpcId } from '../world/navigation.ts';
+import type { NpcId, StationKind } from '../world/navigation.ts';
 import type { FxEvent } from '../world/fx.ts';
-import type { SceneActivity, SceneEntity } from '../world/SceneManager.ts';
+import type { SceneActivity, SceneEntity, SceneLoot } from '../world/SceneManager.ts';
 import type { SceneZone } from '../world/zones.ts';
 
 export interface ViewEntity extends SceneEntity {
   hp: number;
   maxHp: number;
   level?: number;
+}
+
+/** A ground loot pile as shown in the viewports (3D satchel / 2D card). */
+export interface ViewLoot extends SceneLoot {
+  /** Short item summary for labels / cards ("Bones, 2 × Coal"). */
+  label: string;
 }
 
 export interface ViewportProps {
@@ -38,4 +44,10 @@ export interface ViewportProps {
   onSceneActive?: (active: boolean) => void;
   /** Current gathering activity at a world node. */
   activity?: SceneActivity | null;
+  /** Ground loot piles in this zone (auto-loot off). 3D: walk over / tap; 2D: tap the card. */
+  groundLoot?: ViewLoot[];
+  /** Pick up a ground pile (2D card tap; 3D walk-over / tapped-pile arrival — falls back to onArrive). */
+  onLoot?: (key: string) => void;
+  /** Use Borin's furnace / anvil (3D: after walking over; 2D: immediately). */
+  onStation?: (kind: StationKind) => void;
 }

@@ -382,7 +382,7 @@ describe('connected world', () => {
 
   it('places every NPC on walkable ground outside gates', () => {
     expect(ZONES.map(z => ZONE_NPCS[z].map(n => n.npcId))).toEqual([
-      ['rowan', 'borin', 'maren'], ['lyra'], ['kael'], ['kael'], [],
+      ['rowan', 'borin', 'maren', 'master_thorne'], ['lyra'], ['kael'], ['kael'], [],
     ]);
     for (const zone of ZONES) {
       for (const { pos } of ZONE_NPCS[zone]) {

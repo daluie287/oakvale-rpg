@@ -16,6 +16,10 @@ import GearShopTab from './tabs/GearShopTab.tsx';
 import PartyQuestTab from './tabs/PartyQuestTab.tsx';
 import SkillsTab from './tabs/SkillsTab.tsx';
 import { usedSlots, INVENTORY_SIZE } from '../engine/inventory.ts';
+import { useGameSounds } from '../lib/useGameSounds.ts';
+import { useRareBanner } from '../lib/useRareBanner.ts';
+import type { StationKind } from '../world/navigation.ts';
+import type { SkillsView } from './tabs/SkillsTab.tsx';
 
 /** Cloud save: debounce changes, but never wait longer than SERVER_SAVE_MAX_WAIT while dirty. */
 const SERVER_SAVE_DEBOUNCE = 2000;
@@ -109,6 +113,17 @@ export default function Game({ session, initial, boosted = false, boostLevel = f
 
   const game = useGameState(initial, onChange);
   gameRef.current = game;
+  useGameSounds(game, settings.sound);
+
+  // Furnace / anvil (3D after the walk-up, 2D immediately) → Skills ▸ Smithing at the right section.
+  const [skillsView, setSkillsView] = useState<SkillsView | null>(null);
+  const onStation = useCallback((kind: StationKind) => {
+    setSkillsView({ panel: 'smithing', section: kind === 'furnace' ? 'smelt' : 'forge', nonce: Date.now() });
+    setTab('skills');
+  }, []);
+
+  // Celebratory rare-drop banner (auto-loot on or off); cleared on zone change.
+  const rareBanner = useRareBanner(game.lootBeamVfx);
 
   const announced = useRef(false);
   useEffect(() => {
@@ -158,11 +173,13 @@ export default function Game({ session, initial, boosted = false, boostLevel = f
         sync={sync}
         serverMode={session.mode === 'server'}
         onSettings={() => (sync === 'offline' ? void pushServer() : setShowSettings(true))}
+        sound={settings.sound}
+        onToggleSound={() => onSettings({ ...settings, sound: !settings.sound })}
       />
 
       <main className="flex-1 w-full max-w-2xl mx-auto px-2 pt-2 pb-[calc(72px+env(safe-area-inset-bottom))] pl-safe pr-safe">
-        {tab === 'world' && <CombatTab game={game} use3D={settings.use3D} onWebGLFail={webglFail} onNavigate={setTab} />}
-        {tab === 'skills' && <SkillsTab game={game} session={session} />}
+        {tab === 'world' && <CombatTab game={game} use3D={settings.use3D} onWebGLFail={webglFail} onNavigate={setTab} onStation={onStation} />}
+        {tab === 'skills' && <SkillsTab key={skillsView?.nonce ?? 0} game={game} session={session} initialView={skillsView ?? undefined} />}
         {tab === 'bag' && <BagBankTab game={game} />}
         {tab === 'gear' && <GearShopTab game={game} />}
         {tab === 'party' && <PartyQuestTab game={game} session={session} use3D={settings.use3D} onWebGLFail={webglFail} />}
@@ -184,6 +201,16 @@ export default function Game({ session, initial, boosted = false, boostLevel = f
           </div>
         ))}
       </div>
+
+      {/* Rare drop celebration */}
+      {rareBanner && (
+        <div key={rareBanner.id} className="fixed inset-x-0 top-[calc(112px+env(safe-area-inset-top))] z-40 flex justify-center pointer-events-none px-4" data-testid="rare-banner">
+          <div className="rare-banner panel px-4 py-2 text-center">
+            <div className="text-[11px] font-mono tracking-widest text-[#c58cff]">RARE DROP!</div>
+            <div className="title-gold text-lg font-bold">{rareBanner.name}</div>
+          </div>
+        </div>
+      )}
 
       {/* Level-up celebration */}
       {game.levelUp && (

@@ -6,7 +6,7 @@ import {
 
 it.each([1, 2])('migrates v%i and preserves the melee formula', version => {
   const p = sanitizePlayer({ version, name: 'old', xp: { attack: xpForLevel(30) } })!;
-  expect(p).toMatchObject({ version: 3, xp: { magic: 0 }, quests: {}, mana: 12 });
+  expect(p).toMatchObject({ version: 4, xp: { magic: 0, smithing: 0, ranged: 0 }, quests: {}, mana: 12 });
   expect(playerCombatLevel(p)).toBe(combatLevel(30, 1, 1, 10));
   p.xp.magic = xpForLevel(41);
   expect(playerCombatLevel(p)).toBe(Math.floor(2.75 + 0.325 * 61));

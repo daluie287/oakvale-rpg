@@ -32,6 +32,13 @@ export const NPCS = {
       'Fire, frost and lightning — master all three and the elements will remember your name.',
     ],
   },
+  master_thorne: {
+    name: 'Master Thorne', title: 'Slayer Master', zones: ['farm'],
+    lines: [
+      'Every beast has a weakness. Melee cleaves archers, arrows pierce casters, and spells burn through brutes.',
+      'Take a task, slay what I name, and earn Slayer Points. Keep your streak alive and the rewards grow.',
+    ],
+  },
   kael: {
     name: 'Warden Kael', title: 'Warden of the Dead', zones: ['crypt', 'peak'],
     lines: [

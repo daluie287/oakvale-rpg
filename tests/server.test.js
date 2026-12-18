@@ -222,7 +222,7 @@ describe('http api', () => {
 
     const got = await api('GET', '/api/save', undefined, token);
     expect(got.json.save.gp).toBe(999);
-    expect(got.json.save.version).toBe(3);
+    expect(got.json.save.version).toBe(4);
     // Same-version saves still go through.
     expect((await api('PUT', '/api/save', { save: { ...v3, gp: 1000 } }, token)).status).toBe(200);
   });
@@ -688,17 +688,17 @@ describe('v3: starter gold, Mining & save migration (backend)', () => {
     expect((await api('PUT', '/api/save', { save: v1Save('VetMiner') }, t)).status).toBe(200);
     const got = await api('GET', '/api/save', undefined, t);
     expect(got.json.save.xp.mining).toBe(0);
-    expect(got.json.save.version).toBe(3);
+    expect(got.json.save.version).toBe(4);
     expect(got.json.save.gp).toBe(4321);
     const lb = await api('GET', '/api/leaderboard?limit=100');
     const row = lb.json.entries.find((e) => e.username === 'VetMiner');
     // 4 combat skills at 20 + 5 remaining skills at 1
-    expect(row.totalLevel).toBe(85);
+    expect(row.totalLevel).toBe(87);
 
     const mined = { ...got.json.save, xp: { ...got.json.save.xp, mining: xpForLevel(50) } };
     expect((await api('PUT', '/api/save', { save: mined }, t)).status).toBe(200);
     const lb2 = await api('GET', '/api/leaderboard?limit=100');
-    expect(lb2.json.entries.find((e) => e.username === 'VetMiner').totalLevel).toBe(85 + 49);
+    expect(lb2.json.entries.find((e) => e.username === 'VetMiner').totalLevel).toBe(87 + 49);
   });
 
   it('migrateSaves rewrites stored v1 rows once (idempotent) and fixes leaderboard columns', async () => {
@@ -715,7 +715,7 @@ describe('v3: starter gold, Mining & save migration (backend)', () => {
     const data = JSON.parse(row.data);
     expect(data.xp.mining).toBe(0);
     expect(data.gp).toBe(4321);
-    expect(row.total_level).toBe(85);
+    expect(row.total_level).toBe(87);
     expect(row.combat_level).toBeGreaterThan(3);
     expect(row.updated_at).toBe(5);
     expect(migrateSaves(db, QUIET)).toBe(0);
@@ -733,8 +733,8 @@ describe('v3: starter gold, Mining & save migration (backend)', () => {
     const insert = db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)');
     insert.run('a', JSON.stringify(v1Save('A')), 1, 0, 83, 0);
     expect(migrateSaves(db, QUIET)).toBe(1);
-    expect(SAVE_SCHEMA_VERSION).toBe(3);
-    expect(version()).toBe(3);
+    expect(SAVE_SCHEMA_VERSION).toBe(4);
+    expect(version()).toBe(4);
     // A later restart does not scan the table at all: a stale row written behind its back stays untouched.
     insert.run('b', JSON.stringify(v1Save('B')), 2, 0, 83, 0);
     const prepared = [];
@@ -774,10 +774,10 @@ describe('v3: starter gold, Mining & save migration (backend)', () => {
     for (let i = 0; i < 7; i++) {
       const row = db.prepare('SELECT data, total_level FROM saves WHERE username_key = ?').get(`u${i}`);
       expect(JSON.parse(row.data).xp.mining).toBe(0);
-      expect(row.total_level).toBe(85);
+      expect(row.total_level).toBe(87);
     }
     expect(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('u3x').data).toBe('{broken');
-    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(3);
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(4);
     db.close();
   });
 
@@ -799,7 +799,7 @@ describe('v3: starter gold, Mining & save migration (backend)', () => {
     expect(db.prepare('PRAGMA user_version').get().user_version).toBe(0);
     expect(JSON.parse(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('r0').data).xp.mining).toBeUndefined(); // rolled back
     expect(migrateSaves(db, QUIET)).toBe(4);
-    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(3);
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(4);
     db.close();
   });
 
@@ -821,7 +821,7 @@ describe('v3: starter gold, Mining & save migration (backend)', () => {
       await new Promise((r) => s.server.listen(0, '127.0.0.1', r));
       const res = await fetch(`http://127.0.0.1:${s.server.address().port}/api/leaderboard`);
       const json = await res.json();
-      expect(json.entries.find((e) => e.username === 'Legacy').totalLevel).toBe(85);
+      expect(json.entries.find((e) => e.username === 'Legacy').totalLevel).toBe(87);
     } finally {
       await s.close();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -840,9 +840,83 @@ it('upgrades a version 2 database and recomputes Magic combat and total levels',
   insert.run('mage', JSON.stringify({ name: 'Mage', xp: { magic: xpForLevel(40) } }), 2);
   expect(migrateSaves(db, QUIET)).toBe(2);
   const row = db.prepare('SELECT * FROM saves WHERE username_key = ?');
-  expect(JSON.parse(row.get('old').data)).toMatchObject({ version: 3, xp: { magic: 0 }, mana: 12, quests: {}, flags: { boost20: true } });
-  expect(row.get('old').total_level).toBe(27);
-  expect(row.get('mage')).toMatchObject({ total_level: 57, combat_level: 22 });
-  expect(db.prepare('PRAGMA user_version').get().user_version).toBe(3);
+  expect(JSON.parse(row.get('old').data)).toMatchObject({ version: 4, xp: { magic: 0, smithing: 0, ranged: 0 }, mana: 12, quests: {}, autoLoot: true, flags: { boost20: true } });
+  expect(row.get('old').total_level).toBe(29);
+  expect(row.get('mage')).toMatchObject({ total_level: 59, combat_level: 22 });
+  expect(db.prepare('PRAGMA user_version').get().user_version).toBe(4);
   db.close();
+});
+
+describe('v4: Smithing, Ranged & Slayer save migration (backend)', () => {
+  it('upgrades a version 3 database to v4 in batches, recomputing 11-skill Total Level and Ranged Combat Level', async () => {
+    const { openDb } = await import('../server/db.js');
+    const { migrateSaves, SAVE_SCHEMA_VERSION } = await import('../server/app.js');
+    expect(SAVE_SCHEMA_VERSION).toBe(4);
+    const db = openDb(':memory:');
+    db.exec('PRAGMA user_version = 3');
+    const insert = db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)');
+    // A v3 save exactly as the v3 client wrote it: 9 skills, no slayer / autoLoot / accessory.
+    const v3 = {
+      version: 3, name: 'Archer', xp: { hitpoints: xpForLevel(10), ranged: xpForLevel(60), magic: xpForLevel(5) },
+      hp: 10, mana: 20, quests: { oakvale_stew: { counts: [2], completed: true } }, gp: 4321,
+      inventory: [{ id: 'coal', qty: 1 }], bank: { runite_ore: 3 }, equipment: { weapon: 'bronze_weapon' },
+      combatStyle: 'accurate', autoEat: true, flags: { boost40: true },
+      stats: { kills: {}, deaths: 0, pqClears: 0, itemsCooked: 0, logsCut: 0, fishCaught: 0, oresMined: 0 },
+    };
+    insert.run('archer', JSON.stringify(v3), 1, 0, 25, 3);
+    // Enough extra rows to need more than one batch.
+    for (let i = 0; i < 5; i++) insert.run(`p${i}`, JSON.stringify({ version: 3, name: `P${i}`, xp: {} }), 1, 0, 0, 0);
+    const execs = [];
+    const origExec = db.exec.bind(db);
+    db.exec = (sql) => (execs.push(sql), origExec(sql));
+    expect(migrateSaves(db, QUIET, { batchSize: 2 })).toBe(6);
+    expect(execs.filter((s) => s === 'BEGIN IMMEDIATE').length).toBe(3);
+    const row = db.prepare('SELECT * FROM saves WHERE username_key = ?').get('archer');
+    const save = JSON.parse(row.data);
+    expect(save).toMatchObject({
+      version: 4, gp: 4321, autoLoot: true, bank: { runite_ore: 3 }, equipment: { weapon: 'bronze_weapon' },
+      slayer: { active: null, points: 0, streak: 0, completed: 0 }, flags: { boost40: true },
+      quests: { oakvale_stew: { completed: true } }, xp: { smithing: 0, ranged: xpForLevel(60) },
+    });
+    expect(save.inventory[0]).toEqual({ id: 'coal', qty: 1 });
+    // 8 skills at level 1 + Hitpoints 10 + Ranged 60 + Magic 5 = 83.
+    expect(row.total_level).toBe(83);
+    // 0.25 * (1 + 10) + 0.325 * floor(60 * 1.5) = 2.75 + 29.25 = 32.
+    expect(row.combat_level).toBe(32);
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(4);
+    // Second start: no-op.
+    expect(migrateSaves(db, QUIET)).toBe(0);
+    db.close();
+  });
+
+  it('a cached v3 client gets 409 instead of overwriting a v4 save', async () => {
+    const s = createServer({ secret: 'v4', logger: QUIET, tickMs: 1_000_000 });
+    await new Promise((r) => s.server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${s.server.address().port}`;
+    try {
+      const call = async (method, url, body, token) => {
+        const res = await fetch(base + url, {
+          method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, json: await res.json() };
+      };
+      const { json } = await call('POST', '/api/auth/register', { username: 'Smith', pin: '1234' });
+      const v4 = { ...newPlayer('Smith'), gp: 777 };
+      v4.xp.smithing = xpForLevel(30);
+      expect((await call('PUT', '/api/save', { save: v4 }, json.token)).status).toBe(200);
+      const v3Client = { ...v4, version: 3, gp: 1 };
+      delete v3Client.slayer;
+      delete v3Client.autoLoot;
+      const res = await call('PUT', '/api/save', { save: v3Client }, json.token);
+      expect(res.status).toBe(409);
+      const got = await call('GET', '/api/save', undefined, json.token);
+      expect(got.json.save).toMatchObject({ version: 4, gp: 777, xp: { smithing: xpForLevel(30) } });
+      const lb = await call('GET', '/api/leaderboard');
+      // 10 skills at 1 + HP 10 → 20, Smithing 30 adds 29.
+      expect(lb.json.entries[0]).toMatchObject({ username: 'Smith', totalLevel: 20 + 29 });
+    } finally {
+      await s.close();
+    }
+  });
 });

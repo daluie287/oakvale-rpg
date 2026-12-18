@@ -1,3 +1,4 @@
+import type { CombatRelation } from '../engine/combat.ts';
 import type { SpellId } from '../engine/magic.ts';
 
 export interface SpellVfx {
@@ -9,9 +10,30 @@ export interface SpellVfx {
   hit: boolean;
 }
 
+/** A Ranged attack: an arrow flies from `from` (the hero) to `targetKey`. */
+export interface ArrowVfx {
+  id: number;
+  from: string;
+  targetKey: string;
+  damage: number;
+  hit: boolean;
+  /** Combat-triangle relation of the shot (advantage → brighter trail). */
+  relation?: CombatRelation;
+}
+
+/** A loot beam over a drop (rare drops get the tall coloured beam). */
+export interface LootBeamVfx {
+  id: number;
+  /** World anchor: monster key, `loot:<n>` ground pile key or the player. */
+  anchor: string;
+  itemId: string;
+  rare: boolean;
+}
+
 /** Floating combat text (hitsplats, XP drops, heals) as a lightweight DOM overlay. */
 /** `loot` = small floating item text; `node` = a resource node reacts (tree shake / rock sparks / splash). */
-export type FxKind = 'hit' | 'miss' | 'heal' | 'xp' | 'text' | 'loot' | 'swing' | 'hurt' | 'death' | 'revive' | 'node';
+/** `arrow` / `lootBeam` carry 3D payloads (`arrowVfx` / `lootBeam`); the DOM overlay ignores them. */
+export type FxKind = 'hit' | 'miss' | 'heal' | 'xp' | 'text' | 'loot' | 'swing' | 'hurt' | 'death' | 'revive' | 'node' | 'arrow' | 'lootBeam';
 
 export interface FxEvent {
   id: number;
@@ -19,6 +41,8 @@ export interface FxEvent {
   anchor: string;
   text?: string;
   spellVfx?: SpellVfx;
+  arrowVfx?: ArrowVfx;
+  lootBeam?: LootBeamVfx;
 }
 
 let nextId = 1;

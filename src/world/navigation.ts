@@ -133,8 +133,41 @@ const BUILDINGS: Record<SceneZone, Circle[]> = {
   vault: [],
 };
 
+/** Smithing stations: tap one to walk over and open the Smithing view. */
+export type StationKind = 'furnace' | 'anvil';
+export interface SmithyStation {
+  kind: StationKind;
+  /** Picking / goal key: `station:<kind>`. */
+  key: string;
+  label: string;
+  pos: Vec2;
+  /** Solid footprint radius (nav blocker). */
+  r: number;
+  /** Where the hero stands to use it. */
+  stand: Vec2;
+}
+const station = (kind: StationKind, label: string, x: number, z: number, r: number, stand: Vec2): SmithyStation => ({
+  kind, key: `station:${kind}`, label, pos: { x, z }, r, stand,
+});
+/** Blacksmith Borin's smithy in Oakvale Farm: furnace to his north-east, anvil at his side. */
+export const SMITHY_STATIONS: Record<SceneZone, readonly SmithyStation[]> = {
+  farm: [
+    station('furnace', 'Furnace', 7.6, 5.6, 0.85, { x: 6.5, z: 6.7 }),
+    station('anvil', 'Anvil', 6.3, 3.3, 0.45, { x: 6.3, z: 4.3 }),
+  ],
+  woods: [],
+  crypt: [],
+  peak: [],
+  vault: [],
+};
+export const stationKey = (kind: StationKind) => `station:${kind}`;
+export const isStationKey = (key: string) => key.startsWith('station:');
+export function getZoneStations(zone: SceneZone): readonly SmithyStation[] {
+  return SMITHY_STATIONS[zone];
+}
+
 const SCENERY: Record<SceneZone, Circle[]> = {
-  farm: wallFootprint(...FARM_FENCE, 0.4),
+  farm: [...wallFootprint(...FARM_FENCE, 0.4), ...SMITHY_STATIONS.farm.map((s) => ({ x: s.pos.x, z: s.pos.z, r: s.r }))],
   woods: WOODS_BARRICADES.flatMap(barricadeFootprint),
   crypt: CRYPT_PILLARS.map((p) => ({ x: p.x, z: p.z, r: PILLAR_RADIUS })),
   peak: [],
@@ -196,8 +229,11 @@ export interface ZoneNpc {
 export const ZONE_NPCS: Record<SceneZone, readonly ZoneNpc[]> = {
   farm: [
     { npcId: 'rowan', pos: { x: -3, z: 3 } },
-    { npcId: 'borin', pos: { x: 5, z: 4 }, prop: { kind: 'anvil', x: 5.95, z: 3.7 } },
+    // Borin's smithy (furnace + anvil) is a pair of tappable stations: see SMITHY_STATIONS.
+    { npcId: 'borin', pos: { x: 5, z: 4 } },
     { npcId: 'maren', pos: { x: 2, z: 4 }, prop: { kind: 'chest', x: 1.05, z: 3.75 } },
+    // Slayer Master: open ground north of the village square (clear of the fence, river, gate and other NPCs).
+    { npcId: 'master_thorne', pos: { x: -1, z: 6.4 } },
   ],
   woods: [{ npcId: 'lyra', pos: { x: -5, z: 3 } }],
   crypt: [{ npcId: 'kael', pos: { x: 5, z: 3 } }],
