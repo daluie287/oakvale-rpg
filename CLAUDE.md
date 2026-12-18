@@ -16,3 +16,7 @@ Read **AGENTS.md** first — it contains the hard rules (no `.github/workflows`,
 - v4 Phase 1: 11 skills (Smithing, Ranged), bows + combat triangle, 6th `accessory` slot, rare drops & mining gems, Slayer (Master Thorne in the farm), auto-loot / ground-loot piles, save v4 (`PRAGMA user_version` 4), idempotent `applyV4Boost`.
 - v4 Phase 2 (4.0.0): darker weathered armour (`ARMOR_FINISH`: metal 0.72–0.82, rough 0.32–0.42, emissive ≤ 0.04, `GUNMETAL` trim) + 3D bow with draw/release (`GearTints.bow`); Borin's furnace & anvil are `SMITHY_STATIONS` (nav blockers, tap → walk → `onStation` → Skills ▸ Smithing); `spellVfx.ts` also does arrows, 4 s rare loot beams and ground-loot piles (`setGroundLoot`, tap → `loot:` arrival); `Minimap.tsx` (canvas, ~12 Hz, pointer-events none); `src/lib/sound.ts` procedural Web Audio SFX (unlock on first gesture, `settings.sound`, Hud toggle) fed by `useGameSounds`. Tests: `tests/v4Ui.test.ts` + v4 blocks in `tests/worldScene.test.ts`.
 - Never commit secrets, `data/`, or `dist/`.
+
+### Biome soundtrack
+
+The BGM button and Settings control music independently of SFX. After a tap, Oakvale synthesizes four original biome loops and a Party Quest battle theme entirely offline. `src/lib/music.ts` shares the iOS audio context in `src/lib/sound.ts`, crossfades over 1.5 seconds and stops scheduling while hidden.

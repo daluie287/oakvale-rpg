@@ -17,6 +17,7 @@ export interface Settings {
   serverUrl: string;
   use3D: boolean;
   sound: boolean;
+  music: boolean;
 }
 
 export type Session =
@@ -130,7 +131,7 @@ export function loadServerBackup(username: string): Player | null {
 
 export function loadSettings(): Settings {
   const s = readJson<Partial<Settings>>(SETTINGS_KEY, {});
-  return { serverUrl: typeof s.serverUrl === 'string' ? s.serverUrl : '', use3D: s.use3D !== false, sound: s.sound !== false };
+  return { serverUrl: typeof s.serverUrl === 'string' ? s.serverUrl : '', use3D: s.use3D !== false, sound: s.sound !== false, music: s.music !== false };
 }
 
 export function saveSettings(s: Settings) {

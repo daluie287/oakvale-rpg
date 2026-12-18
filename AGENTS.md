@@ -46,3 +46,7 @@ Guidance for AI coding agents working in this repo.
 - Any change to inventory/bank/shop logic needs anti-dupe test coverage (`tests/inventory.test.ts`).
 - New skills must be added to `SKILLS` (xp.ts); `sanitizePlayer` then defaults missing keys to 0 XP, so old saves migrate. Add a migration test like `tests/mining.test.ts`.
 - New world props that block movement must be added as `blockers` in `navigation.ts` (or placed outside the walkable bounds) (keep ≥ 0.5 gap to bounds and the river so pathing never gets boxed in — the fuzz test enforces it).
+
+### Biome soundtrack
+
+The BGM button and Settings control music independently of SFX. After a tap, Oakvale synthesizes four original biome loops and a Party Quest battle theme entirely offline. `src/lib/music.ts` shares the iOS audio context in `src/lib/sound.ts`, crossfades over 1.5 seconds and stops scheduling while hidden.

@@ -1,3 +1,4 @@
+import { resetMusic, setMusicEnabled, setTrack } from './music.ts';
 /**
  * Maps the game's fx / toast / level-up streams to retro SFX (see sound.ts). Pure listener: it never
  * changes game state, and every sound is a no-op while muted or before the first user gesture.
@@ -29,7 +30,10 @@ export function soundsForFx(batch: FxEvent[]) {
   if (batch.some((e) => e.kind === 'teleport')) playTeleport();
 }
 
-export function useGameSounds(game: GameApi, enabled: boolean) {
+export function useGameSounds(game: GameApi, enabled: boolean, music: boolean, battle: boolean) {
+  useEffect(() => setTrack(battle ? 'boss' : game.zone), [battle, game.zone]);
+  useEffect(() => setMusicEnabled(music), [music]);
+  useEffect(() => resetMusic, []);
   useEffect(() => installAudioUnlock(), []);
   useEffect(() => setSoundEnabled(enabled), [enabled]);
 

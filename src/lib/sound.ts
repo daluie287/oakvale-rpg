@@ -20,7 +20,31 @@ let master: GainNode | null = null;
 let noiseBuf: AudioBuffer | null = null;
 let enabled = true;
 
-/** Master volume (retro SFX stay well below music level). */
+const listeners = new Set<() => void>();
+let notified = false;
+
+export function getSharedAudioContext() {
+  return ctx?.state === 'running' ? ctx : null;
+}
+
+export function onAudioUnlocked(cb: () => void) {
+  listeners.add(cb);
+  if (getSharedAudioContext()) cb();
+  else {
+    armUnlock();
+    resumeCtx();
+  }
+  return () => { listeners.delete(cb); };
+}
+
+function running() {
+  disarmUnlock();
+  if (notified) return;
+  notified = true;
+  listeners.forEach(cb => cb());
+}
+
+/** SFX bus volume. */
 export const MASTER_VOLUME = 0.32;
 
 function audioCtor(): Ctor | null {
@@ -36,7 +60,14 @@ export function soundSupported(): boolean {
 
 export function setSoundEnabled(on: boolean) {
   enabled = on;
-  if (!on && ctx && ctx.state === 'running') void ctx.suspend?.().catch(() => undefined);
+  if (ctx && master) {
+    const gain = master.gain;
+    const volume = on ? MASTER_VOLUME : 0;
+    if (gain.setTargetAtTime) gain.setTargetAtTime(volume, ctx.currentTime, 0.005);
+    else if (gain.setValueAtTime) gain.setValueAtTime(volume, ctx.currentTime);
+    else gain.value = volume;
+  }
+  if (!on && !listeners.size && ctx && ctx.state === 'running') void ctx.suspend?.().catch(() => undefined);
   if (on && ctx && ctx.state !== 'running') {
     // Outside a gesture iOS may refuse the resume: keep the gesture listeners armed until it works.
     armUnlock();
@@ -72,11 +103,14 @@ export function unlockAudio(): boolean {
       // iOS can suspend / interrupt the context at any time: re-arm the gesture unlock when it does.
       ac.addEventListener?.('statechange', () => {
         if (ctx !== ac) return;
-        if (ac.state === 'running') disarmUnlock();
-        else if (enabled && ac.state !== 'closed') armUnlock();
+        if (ac.state === 'running') running();
+        else {
+          notified = false;
+          if (enabled || listeners.size) armUnlock();
+        }
       });
       master = ctx.createGain();
-      master.gain.value = MASTER_VOLUME;
+      master.gain.value = enabled ? MASTER_VOLUME : 0;
       master.connect(ctx.destination);
       // A one-sample silent blip inside the gesture fully unlocks iOS Safari's output.
       const b = ctx.createBuffer(1, 1, 22050);
@@ -85,8 +119,8 @@ export function unlockAudio(): boolean {
       src.connect(master);
       src.start(0);
     }
-    if (ctx.state === 'running') disarmUnlock();
-    else if (enabled) resumeCtx();
+    if (ctx.state === 'running') running();
+    else resumeCtx();
     return true;
   } catch {
     ctx = null;
@@ -102,7 +136,7 @@ function resumeCtx() {
   try {
     void ac.resume?.().then(
       () => {
-        if (ctx === ac && ac.state === 'running') disarmUnlock();
+        if (ctx === ac && ac.state === 'running') running();
       },
       () => undefined,
     );
@@ -118,7 +152,7 @@ let unlockTarget: EventTarget | null = null;
 let unlockArmed = false;
 
 function onUnlockGesture() {
-  if (!enabled) return; // muted: leave the context alone, stay armed for when sound comes back
+  if (!enabled && !listeners.size) return;
   unlockAudio();
 }
 
@@ -168,6 +202,7 @@ export function resetAudioForTests() {
   ctx = null;
   master = null;
   noiseBuf = null;
+  notified = false;
   enabled = true;
 }
 

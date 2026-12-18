@@ -46,7 +46,7 @@ function consumeFood(p: Player, slot: number, id: string): Player {
 /** How long to wait for the server's `ate` acknowledgement before allowing another eat. */
 const EAT_ACK_TIMEOUT_MS = 3000;
 
-export default function PartyQuestTab({ game, session, use3D, onWebGLFail }: { game: GameApi; session: Session; use3D: boolean; onWebGLFail: () => void }) {
+export default function PartyQuestTab({ game, session, use3D, onWebGLFail, onBattle }: { onBattle?: (active: boolean) => void; game: GameApi; session: Session; use3D: boolean; onWebGLFail: () => void }) {
   const [mode, setMode] = useState<'solo' | 'live'>('solo');
   const [alan, setAlan] = useState(true);
   const [lyra, setLyra] = useState(true);
@@ -330,6 +330,10 @@ export default function PartyQuestTab({ game, session, use3D, onWebGLFail }: { g
   }, [state, meId]);
   const me = state?.members.find((m) => m.id === meId);
   const running = !!state && state.phase !== 'victory' && state.phase !== 'defeat';
+  useEffect(() => {
+    onBattle?.(running);
+    return () => onBattle?.(false);
+  }, [running, onBattle]);
   const foods = game.player.inventory
     .map((s, i) => ({ s, i }))
     .filter(({ s }) => s && getItem(s.id).kind === 'food')

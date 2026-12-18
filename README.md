@@ -189,3 +189,7 @@ server/          Express + SQLite + WebSocket backend
 tests/           vitest suites
 public/          PWA manifest, service worker, icons
 ```
+
+### Biome soundtrack
+
+The BGM button and Settings control music independently of SFX. After a tap, Oakvale synthesizes four original biome loops and a Party Quest battle theme entirely offline. `src/lib/music.ts` shares the iOS audio context in `src/lib/sound.ts`, crossfades over 1.5 seconds and stops scheduling while hidden.

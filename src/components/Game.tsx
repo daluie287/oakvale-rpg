@@ -1,3 +1,4 @@
+import { unlockAudio } from '../lib/sound.ts';
 import type { BoostLevel } from '../engine/boost.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Player } from '../engine/player.ts';
@@ -113,7 +114,8 @@ export default function Game({ session, initial, boosted = false, boostLevel = f
 
   const game = useGameState(initial, onChange);
   gameRef.current = game;
-  useGameSounds(game, settings.sound);
+  const [battle, setBattle] = useState(false);
+  useGameSounds(game, settings.sound, settings.music, tab === 'party' && battle);
 
   // Furnace / anvil (3D after the walk-up, 2D immediately) → Skills ▸ Smithing at the right section.
   const [skillsView, setSkillsView] = useState<SkillsView | null>(null);
@@ -173,6 +175,11 @@ export default function Game({ session, initial, boosted = false, boostLevel = f
         sync={sync}
         serverMode={session.mode === 'server'}
         onSettings={() => (sync === 'offline' ? void pushServer() : setShowSettings(true))}
+        music={settings.music}
+        onToggleMusic={() => {
+          if (!settings.music) unlockAudio();
+          onSettings({ ...settings, music: !settings.music });
+        }}
         sound={settings.sound}
         onToggleSound={() => onSettings({ ...settings, sound: !settings.sound })}
       />
@@ -182,7 +189,7 @@ export default function Game({ session, initial, boosted = false, boostLevel = f
         {tab === 'skills' && <SkillsTab key={skillsView?.nonce ?? 0} game={game} session={session} initialView={skillsView ?? undefined} />}
         {tab === 'bag' && <BagBankTab game={game} />}
         {tab === 'gear' && <GearShopTab game={game} />}
-        {tab === 'party' && <PartyQuestTab game={game} session={session} use3D={settings.use3D} onWebGLFail={webglFail} />}
+        {tab === 'party' && <PartyQuestTab onBattle={setBattle} game={game} session={session} use3D={settings.use3D} onWebGLFail={webglFail} />}
         <button className="mt-3 w-full text-xs text-parch-dim underline min-h-[44px]" onClick={() => setShowSettings(true)}>
           Settings · Save export/import · Log out
         </button>

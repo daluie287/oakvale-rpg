@@ -1,3 +1,4 @@
+import { unlockAudio } from '../lib/sound.ts';
 import { useRef, useState } from 'react';
 import type { Player } from '../engine/player.ts';
 import { checkHealth, normalizeServerUrl } from '../lib/api.ts';
@@ -68,6 +69,10 @@ export default function SettingsModal(props: {
       <div className="flex flex-col gap-4 text-sm">
         <section>
           <h3 className="text-gold font-bold mb-1">Display</h3>
+          <Toggle on={settings.music} onChange={(music) => {
+            if (music) unlockAudio();
+            props.onSettings({ ...settings, music });
+          }} label="Music" />
           <Toggle on={settings.use3D} onChange={(v) => props.onSettings({ ...settings, use3D: v })} label={settings.use3D ? '3D world (Three.js)' : '2D mode'} />
         </section>
 
