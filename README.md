@@ -37,6 +37,10 @@ Controls (v2 free tap-to-walk):
 - **Tap a tree, ore rock or fishing spot** to stop fighting, walk over and start Woodcutting / Mining / Fishing.
 - **Drag** horizontally to orbit the camera (it smoothly follows the player); ↻ resets it. Vertical swipes scroll the
   page and never count as taps (2D `Math.hypot > 8px` drag threshold).
+- **Tap an item** in Bag & Bank (inventory or bank) or in Gear & Shop → Sell items to open its action sheet, pinned just
+  above the bottom tab bar: **Equip** (disabled with the level it needs), Eat, Deposit 1 / All, Drop, Withdraw 1 / 5 / All,
+  Sell 1 / All. Close it with ✕, by tapping the item again, or by tapping elsewhere. Pickaxes have no equip slot — the best
+  one you own is used automatically when mining. Tap a worn item on Gear & Shop to unequip it.
 - Toggle **3D/2D** in the top bar — 2D mode (also used automatically if WebGL is unavailable) shows the same monsters,
   trees, rocks and fishing spots as tappable cards.
 
@@ -54,6 +58,7 @@ New adventurers start with **500 GP** — enough for a Bronze (120 gp) or Iron (
 | Items | 28-slot inventory (stackables stack), unlimited bank, 5 equipment slots, Bronze → Iron → Steel → Mithril → Adamant → Runite |
 | Shop | Oakvale General Store & Smithy: buy pickaxes, gear and food; sell loot and ore at 50 % value |
 | Saves | v1 saves migrate automatically (missing `mining` → 0 XP / Lv 1); the server re-sanitizes stored saves at startup so the leaderboard Total Level includes all 8 skills |
+| Level 20 boost | One-time, on load: the `daluie` account (any case / surrounding spaces), or any account opened with `?boost=20`, gets every skill raised to at least Lv 20 and full HP; GP, items and gear are untouched. Guarded by `flags.boost20` on the save, so it never re-applies (`src/engine/boost.ts`, `src/lib/enterGame.ts`) |
 | Party Quest | 3 stages — Vault Gatekeepers → The War Shaman → King Grimgor. Solo with Sir Alan (tank) & Lyra (healer), or live co-op with up to 4 players via 4-digit room codes |
 
 ## Graphics (v2)

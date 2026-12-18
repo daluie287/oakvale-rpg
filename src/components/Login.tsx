@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { newPlayer, sanitizePlayer, type Player } from '../engine/player.ts';
+import type { Player } from '../engine/player.ts';
 import { api, checkHealth } from '../lib/api.ts';
+import { pickServerPlayer, type ServerFetch, type ServerSync } from '../lib/serverLoad.ts';
 import {
   listLocalAccounts, loadGuest, loadServerBackup, localLogin, localRegister, type Session, type Settings,
 } from '../lib/storage.ts';
@@ -21,7 +22,7 @@ function Logo() {
   );
 }
 
-export default function Login({ settings, onLogin, onOpenSettings }: { settings: Settings; onLogin: (s: Session, p: Player) => void; onOpenSettings: () => void }) {
+export default function Login({ settings, onLogin, onOpenSettings }: { settings: Settings; onLogin: (s: Session, p: Player, sync?: ServerSync) => void; onOpenSettings: () => void }) {
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
@@ -51,18 +52,17 @@ export default function Login({ settings, onLogin, onOpenSettings }: { settings:
     try {
       if (useServer && server === 'online') {
         const res = kind === 'login' ? await api.login(settings.serverUrl, username, pin) : await api.register(settings.serverUrl, username, pin);
-        let player: Player | null = null;
+        // Distinguish "server confirmed no save" from "could not fetch it": a blank stand-in must
+        // never be uploaded over a real save we simply failed to download.
+        let fetched: ServerFetch;
         try {
-          const save = await api.getSave(settings.serverUrl, res.token);
-          player = sanitizePlayer(save.save);
+          fetched = { ok: true, save: (await api.getSave(settings.serverUrl, res.token)).save };
         } catch {
-          /* fall through to backup */
+          fetched = { ok: false };
         }
-        const backup = loadServerBackup(res.username);
-        if (!player || (backup && backup.updatedAt > player.updatedAt)) player = backup ?? player;
-        if (!player) player = newPlayer(res.username);
-        player = { ...player, name: res.username };
-        onLogin({ mode: 'server', username: res.username, token: res.token, serverUrl: settings.serverUrl }, player);
+        const picked = pickServerPlayer(res.username, fetched, loadServerBackup(res.username));
+        const player = { ...picked.player, name: res.username };
+        onLogin({ mode: 'server', username: res.username, token: res.token, serverUrl: settings.serverUrl }, player, picked.sync);
       } else {
         const player = kind === 'login' ? await localLogin(username, pin) : await localRegister(username, pin);
         onLogin({ mode: 'local', username: player.name, guest: false }, player);

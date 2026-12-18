@@ -1,0 +1,169 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest';
+import { applyLevelBoost, BOOST_LEVEL, boostRequested, isBoostAccount, maybeBoost, stripBoostParam } from '../src/engine/boost.ts';
+import { addItem } from '../src/engine/inventory.ts';
+import { level, maxHp, newPlayer, sanitizePlayer, type Player } from '../src/engine/player.ts';
+import { SKILLS, xpForLevel } from '../src/engine/xp.ts';
+import { enterGame } from '../src/lib/enterGame.ts';
+import { loadAccounts, loadGuest, loadServerBackup } from '../src/lib/storage.ts';
+
+/** A lived-in save: some progress, gold, bag, bank and worn gear, hurt. */
+function veteran(name = 'daluie'): Player {
+  const p = newPlayer(name, 1000);
+  p.xp = { ...p.xp, attack: xpForLevel(7), defence: xpForLevel(3), mining: xpForLevel(35), hitpoints: xpForLevel(12) };
+  p.hp = 4;
+  p.gp = 12_345;
+  p.inventory = addItem(addItem(p.inventory, 'iron_pickaxe', 1).inv, 'logs', 2).inv;
+  p.bank = { trout: 40, iron_helm: 1 };
+  p.equipment = { weapon: 'iron_weapon', shield: 'bronze_shield', helm: 'bronze_helm' };
+  return p;
+}
+
+describe('Level 20 boost', () => {
+  it.each(['daluie', 'Daluie', ' DALUIE ', 'DaLuIe'])('recognises %j', (name) => {
+    expect(isBoostAccount(name)).toBe(true);
+    const r = maybeBoost(veteran(name), name);
+    expect(r.applied).toBe(true);
+    for (const s of SKILLS) expect(level(r.player, s), s).toBeGreaterThanOrEqual(BOOST_LEVEL);
+    expect(r.player.flags?.boost20).toBe(true);
+  });
+
+  it('raises all 8 skills to exactly level 20 when lower, never lowers higher skills', () => {
+    const p = veteran();
+    const r = applyLevelBoost(p);
+    expect(SKILLS).toHaveLength(8);
+    for (const s of SKILLS) {
+      if (s === 'mining') {
+        expect(r.player.xp.mining).toBe(p.xp.mining);
+        expect(level(r.player, 'mining')).toBe(35);
+      } else {
+        expect(r.player.xp[s], s).toBe(xpForLevel(BOOST_LEVEL));
+        expect(level(r.player, s), s).toBe(BOOST_LEVEL);
+      }
+    }
+  });
+
+  it('fills HP to the new max (= Hitpoints level)', () => {
+    const r = applyLevelBoost(veteran());
+    expect(maxHp(r.player)).toBe(20);
+    expect(r.player.hp).toBe(20);
+  });
+
+  it('keeps GP, inventory, bank and equipment exactly as they were', () => {
+    const p = veteran();
+    const r = applyLevelBoost(p);
+    expect(r.player.gp).toBe(p.gp);
+    expect(r.player.inventory).toEqual(p.inventory);
+    expect(r.player.bank).toEqual(p.bank);
+    expect(r.player.equipment).toEqual(p.equipment);
+    expect(r.player.stats).toEqual(p.stats);
+    expect(r.player.name).toBe(p.name);
+  });
+
+  it('does not mutate its input', () => {
+    const p = veteran();
+    const snapshot = JSON.parse(JSON.stringify(p));
+    applyLevelBoost(p);
+    expect(p).toEqual(snapshot);
+  });
+
+  it('is idempotent: once applied, later loads change nothing (even after normal levelling)', () => {
+    const once = applyLevelBoost(veteran()).player;
+    const twice = maybeBoost(once, 'daluie');
+    expect(twice.applied).toBe(false);
+    expect(twice.player).toBe(once);
+    // Normal play afterwards: lose HP, gain XP — a reload must not refill / touch anything.
+    const played = { ...once, hp: 3, xp: { ...once.xp, attack: once.xp.attack + 500 } };
+    const reload = maybeBoost(sanitizePlayer(JSON.parse(JSON.stringify(played)))!, 'daluie');
+    expect(reload.applied).toBe(false);
+    expect(reload.player.hp).toBe(3);
+    expect(reload.player.xp.attack).toBe(played.xp.attack);
+  });
+
+  it('does not affect other usernames', () => {
+    for (const name of ['David', 'daluie2', 'dal uie', 'Guest', '']) {
+      const p = veteran(name);
+      const r = maybeBoost(p, name);
+      expect(r.applied, name).toBe(false);
+      expect(r.player).toBe(p);
+    }
+  });
+
+  it('?boost=20 boosts any account, once', () => {
+    expect(boostRequested('?boost=20')).toBe(true);
+    expect(boostRequested('?x=1&boost=20')).toBe(true);
+    expect(boostRequested('?boost=99')).toBe(false);
+    expect(boostRequested('')).toBe(false);
+    const p = veteran('SomeoneElse');
+    const r = maybeBoost(p, 'SomeoneElse', '?boost=20');
+    expect(r.applied).toBe(true);
+    for (const s of SKILLS) expect(level(r.player, s)).toBeGreaterThanOrEqual(20);
+    expect(maybeBoost(r.player, 'SomeoneElse', '?boost=20').applied).toBe(false);
+    expect(stripBoostParam('?boost=20')).toBe('');
+    expect(stripBoostParam('?a=1&boost=20&b=2')).toBe('?a=1&b=2');
+  });
+
+  it('the flag survives sanitize / save round-trips (local JSON and server PUT path)', () => {
+    const boosted = applyLevelBoost(veteran()).player;
+    const round = sanitizePlayer(JSON.parse(JSON.stringify(boosted)))!;
+    expect(round.flags?.boost20).toBe(true);
+    expect(round.equipment).toEqual(boosted.equipment);
+    expect(round.hp).toBe(20);
+    expect(maybeBoost(round, 'daluie').applied).toBe(false);
+    // Saves without flags (v1/v2 before this change) sanitize to "not boosted"; junk is ignored.
+    expect(sanitizePlayer(JSON.parse(JSON.stringify(veteran())))!.flags?.boost20).toBeUndefined();
+    expect(sanitizePlayer({ ...veteran(), flags: { boost20: 'yes' } })!.flags?.boost20).toBeUndefined();
+  });
+
+  it('meets gear requirements so sanitize keeps level-20 gear worn after the boost', () => {
+    const p = { ...veteran(), equipment: { helm: 'mithril_helm' } };
+    // Not boosted: sanitize unequips Mithril (needs Defence 20) into the bag.
+    expect(sanitizePlayer(JSON.parse(JSON.stringify(p)))!.equipment.helm).toBeUndefined();
+    const boosted = applyLevelBoost(p).player;
+    expect(sanitizePlayer(JSON.parse(JSON.stringify(boosted)))!.equipment.helm).toBe('mithril_helm');
+  });
+});
+
+describe('enterGame (boot path)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    history.replaceState(null, '', '/');
+  });
+
+  it('boosts daluie on load and persists it to localStorage immediately', () => {
+    localStorage.setItem('oakvale.accounts.v1', JSON.stringify({ daluie: { display: 'Daluie', salt: 's', hash: 'h', save: veteran('Daluie'), updatedAt: 1 } }));
+    const boot = enterGame({ mode: 'local', username: 'Daluie', guest: false }, veteran('Daluie'));
+    expect(boot.boosted).toBe(true);
+    expect(level(boot.player, 'attack')).toBe(20);
+    const stored = sanitizePlayer(loadAccounts().daluie.save)!;
+    expect(stored.flags?.boost20).toBe(true);
+    expect(level(stored, 'defence')).toBe(20);
+    expect(stored.gp).toBe(12_345);
+    // Next load: no re-apply.
+    expect(enterGame({ mode: 'local', username: 'Daluie', guest: false }, stored).boosted).toBe(false);
+  });
+
+  it('server mode writes the offline backup (Game then uploads via the save scheduler)', () => {
+    const boot = enterGame({ mode: 'server', username: 'daluie', token: 't', serverUrl: '' }, veteran());
+    expect(boot.boosted).toBe(true);
+    expect(loadServerBackup('daluie')?.flags?.boost20).toBe(true);
+    expect(boot.player.updatedAt).toBeGreaterThan(veteran().updatedAt);
+  });
+
+  it('?boost=20 works for a guest and is removed from the URL', () => {
+    history.replaceState(null, '', '/?boost=20#top');
+    const boot = enterGame({ mode: 'local', username: 'Guest', guest: true }, newPlayer('Guest'));
+    expect(boot.boosted).toBe(true);
+    expect(loadGuest().flags?.boost20).toBe(true);
+    expect(location.search).toBe('');
+    expect(location.hash).toBe('#top');
+  });
+
+  it('leaves other accounts alone without the param', () => {
+    const p = veteran('Other');
+    const boot = enterGame({ mode: 'local', username: 'Other', guest: false }, p);
+    expect(boot.boosted).toBe(false);
+    expect(boot.player).toBe(p);
+    expect(localStorage.length).toBe(0);
+  });
+});

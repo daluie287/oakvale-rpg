@@ -7,9 +7,10 @@ export function ItemSlot({ id, qty, onClick, selected, size = 34, dim }: { id?: 
   return (
     <button
       type="button"
-      className={`slot relative flex items-center justify-center w-full min-h-[44px] ${selected ? 'ring-2 ring-gold' : ''} ${dim ? 'opacity-40' : ''}`}
+      className={`slot relative flex items-center justify-center w-full min-h-[44px] ${selected ? 'slot-selected' : ''} ${dim ? 'opacity-40' : ''}`}
       onClick={onClick}
       disabled={!id && !onClick}
+      aria-pressed={onClick ? !!selected : undefined}
       aria-label={def ? `${def.name}${qty && qty > 1 ? ` x${qty}` : ''}` : 'Empty slot'}
     >
       {def && <ItemIcon id={def.id} size={size} />}

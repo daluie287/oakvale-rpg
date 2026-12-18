@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { newPlayer, sanitizePlayer, type Player } from './engine/player.ts';
 import { api, ApiError } from './lib/api.ts';
+import { enterGame, type GameBoot } from './lib/enterGame.ts';
+import { pickServerPlayer, type ServerFetch, type ServerSync } from './lib/serverLoad.ts';
 import {
   loadAccounts, loadGuest, loadServerBackup, loadSession, loadSettings, saveSession, saveSettings, type Session, type Settings,
 } from './lib/storage.ts';
@@ -8,25 +10,23 @@ import Game from './components/Game.tsx';
 import Login from './components/Login.tsx';
 import SettingsModal from './components/SettingsModal.tsx';
 
-type Boot = { status: 'loading' } | { status: 'login' } | { status: 'game'; session: Session; player: Player };
+type Boot = { status: 'loading' } | { status: 'login' } | GameBoot;
 
-async function resume(session: Session): Promise<Player | null> {
+async function resume(session: Session): Promise<{ player: Player; sync?: ServerSync } | null> {
   if (session.mode === 'local') {
-    if (session.guest) return loadGuest();
+    if (session.guest) return { player: loadGuest() };
     const acc = loadAccounts()[session.username.toLowerCase()];
-    return acc ? (sanitizePlayer(acc.save) ?? newPlayer(acc.display)) : null;
+    return acc ? { player: sanitizePlayer(acc.save) ?? newPlayer(acc.display) } : null;
   }
-  const backup = loadServerBackup(session.username);
+  let fetched: ServerFetch;
   try {
-    const r = await api.getSave(session.serverUrl, session.token);
-    const remote = sanitizePlayer(r.save);
-    if (remote && (!backup || remote.updatedAt >= backup.updatedAt)) return remote;
-    return backup ?? remote ?? newPlayer(session.username);
+    fetched = { ok: true, save: (await api.getSave(session.serverUrl, session.token)).save };
   } catch (e) {
-    // Invalid/expired token → log in again. Network failure → keep playing from backup.
+    // Invalid/expired token → log in again. Network failure → keep playing from backup (unverified).
     if (e instanceof ApiError && e.status === 401) return null;
-    return backup ?? newPlayer(session.username);
+    fetched = { ok: false };
   }
+  return pickServerPlayer(session.username, fetched, loadServerBackup(session.username));
 }
 
 export default function App() {
@@ -42,8 +42,8 @@ export default function App() {
   useEffect(() => {
     const s = loadSession();
     if (!s) return setBoot({ status: 'login' });
-    resume(s).then((p) => {
-      if (p) setBoot({ status: 'game', session: s, player: p });
+    resume(s).then((r) => {
+      if (r) setBoot(enterGame(s, r.player, r.sync));
       else {
         saveSession(null);
         setBoot({ status: 'login' });
@@ -61,9 +61,9 @@ export default function App() {
         <Login
           settings={settings}
           onOpenSettings={() => setShowSettings(true)}
-          onLogin={(session, player) => {
+          onLogin={(session, player, sync) => {
             saveSession(session);
-            setBoot({ status: 'game', session, player });
+            setBoot(enterGame(session, player, sync));
           }}
         />
         {showSettings && <SettingsModal settings={settings} onSettings={setSettings} onClose={() => setShowSettings(false)} />}
@@ -76,6 +76,9 @@ export default function App() {
       key={boot.session.username}
       session={boot.session}
       initial={boot.player}
+      boosted={boot.boosted}
+      boostEligible={boot.boostEligible}
+      serverSync={boot.sync}
       settings={settings}
       onSettings={setSettings}
       onLogout={() => {

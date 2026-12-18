@@ -4,13 +4,15 @@ import { INVENTORY_SIZE, removeAt, usedSlots } from '../../engine/inventory.ts';
 import { getItem, ITEM_LIST, sellPrice } from '../../engine/items.ts';
 import type { GameApi } from '../../game/useGameState.ts';
 import { fmtNum } from '../../lib/format.ts';
+import { useBankSelection, useSlotSelection } from '../../lib/selection.ts';
 import { CoinsIcon } from '../Icons.tsx';
 import { ItemSlot } from '../ItemSlot.tsx';
+import { EquipButton, ItemActionSheet, ItemDetails, SHEET_ANCHOR } from '../ItemActionSheet.tsx';
 import { Panel } from '../ui.tsx';
 
 export function InventoryGrid({ game, selected, onSelect }: { game: GameApi; selected: number | null; onSelect: (i: number | null) => void }) {
   return (
-    <div className="grid grid-cols-4 gap-1">
+    <div className="grid grid-cols-4 gap-1" {...SHEET_ANCHOR}>
       {game.player.inventory.map((s, i) => (
         <ItemSlot key={i} id={s?.id} qty={s?.qty} selected={selected === i} onClick={s ? () => onSelect(selected === i ? null : i) : undefined} />
       ))}
@@ -20,8 +22,19 @@ export function InventoryGrid({ game, selected, onSelect }: { game: GameApi; sel
 
 export default function BagBankTab({ game }: { game: GameApi }) {
   const { player } = game;
-  const [sel, setSel] = useState<number | null>(null);
-  const [bankSel, setBankSel] = useState<string | null>(null);
+  // At most one action sheet: selecting a bag item clears the bank selection and vice versa.
+  // Bag selections are pinned to the item id: if cooking/auto-eat/loot changes that slot, the sheet closes.
+  const [selected, setSelState] = useSlotSelection(player.inventory);
+  const [bankSel, setBankSelState] = useBankSelection(player.bank);
+  const sel = selected?.index ?? null;
+  const setSel = (i: number | null) => {
+    setSelState(i);
+    if (i !== null) setBankSelState(null);
+  };
+  const setBankSel = (id: string | null) => {
+    setBankSelState(id);
+    if (id !== null) setSelState(null);
+  };
   const [filter, setFilter] = useState('');
   const run = (r: { player: typeof player; ok: boolean; message: string }) => {
     if (r.ok) game.setPlayer(r.player);
@@ -51,48 +64,7 @@ export default function BagBankTab({ game }: { game: GameApi }) {
         }
       >
         <InventoryGrid game={game} selected={sel} onSelect={setSel} />
-        {slot && def && (
-          <div className="mt-2 p-2 rounded bg-black/30 border border-edge">
-            <div className="text-sm mb-1">
-              <span className="text-gold">{def.name}</span>
-              {slot.qty > 1 && <span className="text-parch-dim"> ×{fmtNum(slot.qty)}</span>}
-              <span className="text-parch-dim text-xs ml-2">value {def.value} gp · sells {sellPrice(def.id)}</span>
-            </div>
-            {def.bonuses && (
-              <div className="text-[11px] font-mono text-parch-dim mb-1">
-                Atk +{def.bonuses.att} · Str +{def.bonuses.str} · Def +{def.bonuses.def} · req {def.req?.skill} {def.req?.level}
-              </div>
-            )}
-            <div className="flex flex-wrap gap-1.5">
-              {def.kind === 'food' && (
-                <button className="btn btn-green text-sm" onClick={() => (game.eat(sel!), setSel(null))}>
-                  Eat (+{def.heal})
-                </button>
-              )}
-              {def.slot && (
-                <button className="btn btn-gold text-sm" onClick={() => (run(equip(player, sel!)), setSel(null))}>
-                  Equip
-                </button>
-              )}
-              <button className="btn text-sm" onClick={() => (run(deposit(player, sel!, 1)), setSel(null))}>
-                Deposit 1
-              </button>
-              <button className="btn text-sm" onClick={() => (run(deposit(player, sel!, 'all')), setSel(null))}>
-                Deposit All
-              </button>
-              <button
-                className="btn btn-red text-sm"
-                onClick={() => {
-                  if (!confirm(`Drop ${def.name}? It will be gone forever.`)) return;
-                  game.setPlayer({ ...player, inventory: removeAt(player.inventory, sel!, slot.qty).inv });
-                  setSel(null);
-                }}
-              >
-                Drop
-              </button>
-            </div>
-          </div>
-        )}
+        <p className="text-[10px] text-parch-dim mt-1.5">Tap an item to eat, equip, bank or drop it.</p>
       </Panel>
 
       <Panel
@@ -112,31 +84,76 @@ export default function BagBankTab({ game }: { game: GameApi }) {
         {bankItems.length === 0 ? (
           <p className="text-sm text-parch-dim">{filter ? 'No matches.' : 'Your bank is empty. Tap an item in your inventory to deposit it.'}</p>
         ) : (
-          <div className="grid grid-cols-5 gap-1">
+          <div className="grid grid-cols-5 gap-1" {...SHEET_ANCHOR}>
             {bankItems.map(([id, q]) => (
               <ItemSlot key={id} id={id} qty={q} selected={bankSel === id} onClick={() => setBankSel(bankSel === id ? null : id)} />
             ))}
           </div>
         )}
-        {bankSel && player.bank[bankSel] && (
-          <div className="mt-2 p-2 rounded bg-black/30 border border-edge">
-            <div className="text-sm mb-1">
-              <span className="text-gold">{getItem(bankSel).name}</span> <span className="text-parch-dim">×{fmtNum(player.bank[bankSel])}</span>
-            </div>
-            <div className="flex gap-1.5">
-              {[1, 5].map((n) => (
-                <button key={n} className="btn text-sm flex-1" onClick={() => run(withdraw(player, bankSel, n))}>
-                  Withdraw {n}
-                </button>
-              ))}
-              <button className="btn btn-gold text-sm flex-1" onClick={() => (run(withdraw(player, bankSel, 'all')), setBankSel(null))}>
-                All
-              </button>
-            </div>
-          </div>
-        )}
         <div className="mt-2 text-[11px] font-mono text-parch-dim">Bank value: {fmtNum(bankValue)} gp</div>
       </Panel>
+
+      {slot && def && sel !== null && (
+        <ItemActionSheet
+          key={`inv-${sel}-${slot.id}`}
+          id={slot.id}
+          qty={slot.qty}
+          subtitle={
+            <>
+              value {fmtNum(def.value)} gp · sells {fmtNum(sellPrice(def.id))}
+            </>
+          }
+          onClose={() => setSel(null)}
+        >
+          <ItemDetails id={slot.id} player={player} />
+          <div className="grid grid-cols-2 gap-1.5">
+            {def.kind === 'food' && (
+              <button className="btn btn-green text-sm" onClick={() => (game.eat(sel), setSel(null))}>
+                Eat (+{def.heal})
+              </button>
+            )}
+            {def.slot && <EquipButton id={slot.id} player={player} onEquip={() => (run(equip(player, sel)), setSel(null))} />}
+            <button className="btn text-sm" onClick={() => (run(deposit(player, sel, 1)), setSel(null))}>
+              Deposit 1
+            </button>
+            <button className="btn text-sm" onClick={() => (run(deposit(player, sel, 'all')), setSel(null))}>
+              Deposit All
+            </button>
+            <button
+              className="btn btn-red text-sm"
+              onClick={() => {
+                if (!confirm(`Drop ${def.name}? It will be gone forever.`)) return;
+                game.setPlayer({ ...player, inventory: removeAt(player.inventory, sel, slot.qty).inv });
+                setSel(null);
+              }}
+            >
+              Drop
+            </button>
+          </div>
+        </ItemActionSheet>
+      )}
+
+      {bankSel && (
+        <ItemActionSheet
+          key={`bank-${bankSel}`}
+          id={bankSel}
+          qty={player.bank[bankSel]}
+          subtitle={<>In your bank · value {fmtNum(getItem(bankSel).value)} gp</>}
+          onClose={() => setBankSel(null)}
+        >
+          <ItemDetails id={bankSel} player={player} />
+          <div className="grid grid-cols-3 gap-1.5">
+            {[1, 5].map((n) => (
+              <button key={n} className="btn text-sm" onClick={() => run(withdraw(player, bankSel, n))}>
+                Withdraw {n}
+              </button>
+            ))}
+            <button className="btn btn-gold text-sm" onClick={() => (run(withdraw(player, bankSel, 'all')), setBankSel(null))}>
+              Withdraw All
+            </button>
+          </div>
+        </ItemActionSheet>
+      )}
     </div>
   );
 }

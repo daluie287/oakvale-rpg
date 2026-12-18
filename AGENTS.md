@@ -15,7 +15,9 @@ Guidance for AI coding agents working in this repo.
 - `npm run dev` / `npm run dev:server` / `npm start`.
 
 ## Architecture
-- `src/engine/` — `xp.ts` (curve, combat level, 8 skills incl. `mining`), `items.ts` (gear, ores, pickaxes), `monsters.ts` (zones), `inventory.ts` (28 slots), `economy.ts` (bank/equip/shop), `combat.ts` (tick resolution), `skilling.ts` (trees, fishing, ore rocks, `bestPickaxe`, `skillTickMs`, cooking), `pq.ts` (Party Quest state machine), `player.ts` (save model v2, `STARTER_GP = 500`, `sanitizePlayer` = v1→v2 migration).
+- `src/engine/` — `xp.ts` (curve, combat level, 8 skills incl. `mining`), `items.ts` (gear, ores, pickaxes), `monsters.ts` (zones), `inventory.ts` (28 slots), `economy.ts` (bank/equip/shop), `combat.ts` (tick resolution), `skilling.ts` (trees, fishing, ore rocks, `bestPickaxe`, `skillTickMs`, cooking), `pq.ts` (Party Quest state machine), `player.ts` (save model v2, `STARTER_GP = 500`, `sanitizePlayer` = v1→v2 migration; it keeps only known `flags` such as `boost20`), `boost.ts` (one-time Level 20 boost for `BOOST_ACCOUNTS` / `?boost=20`, applied on entering the game by `src/lib/enterGame.ts`).
+- `src/lib/serverLoad.ts` — server-mode load/sync: `pickServerPlayer` (server save vs device backup → `synced` / `ahead` / `unverified`), `reconcileUnverified` + `createServerUploader` (when the GET failed, re-fetch before the first upload and adopt a real server save instead of overwriting it; the boost is deferred until then; a blank stand-in is never written as a backup). `ahead` / `unverified` loads are marked dirty on mount.
+- `src/lib/selection.ts` — action-sheet selections pin the item id with the slot index (`useSlotSelection`, `useBankSelection`); if background activity changes or empties the slot, the sheet closes.
 - `src/world/SceneManager.ts` — owns renderer (ACES, soft shadows), camera follow, actors, tap-to-walk and picking; React talks to it imperatively via `WorldViewport3D`. Geometries/materials are cached in `builders.ts` and disposed on unmount (`disposeCaches()` + `disposeTextures()`). The constructor is exception-safe (a failed init disposes the renderer and removes the canvas before rethrowing). `constants.ts` is three-free so Three.js stays in a lazy chunk; it also holds `renderPreset` (touch / narrow screens: pixel ratio ≤ 1.5, 512² shadow map; desktop ≤ 2, 1024²) and `PLAYER_WALK_SPEED`.
 - Shadows are **opt-in**: zone meshes only cast if they (or an ancestor) are flagged with `caster()` from `props.ts` (resource trees/rocks, buildings, bridges, pillars); repeated decor uses `instanced()` (`InstancedMesh`). Keep each zone ≤ 80 casters — `tests/worldScene.test.ts` enforces it (it fakes the WebGL renderer + 2D canvas so `SceneManager` runs in jsdom).
 - `src/world/characters.ts` — sculpted player/monster rigs + `animateRig` (idle, walk, attack, chop/mine/fish) + `showTool`.
@@ -28,6 +30,8 @@ Guidance for AI coding agents working in this repo.
 
 ## Conventions
 - Mobile first: touch targets ≥ 44 px, no horizontal overflow, safe-area insets.
+- Per-item actions go in `ItemActionSheet` (`src/components/ItemActionSheet.tsx`): a fixed bottom sheet portalled to `<body>`, pinned above the tab bar (`.item-sheet`, `--tabbar-h`). Never render action buttons below a long grid — on iPhone they end up off-screen or under the fixed tab bar (`tests/itemSheet.test.ts`).
+- `.slot` has an unlayered `box-shadow`, so Tailwind `ring-*` utilities don't show on it; use `.slot-selected`.
 - Palette: bg `#1a1714`, panel `#2b251e`, border `#3d342a`, gold `#d4a843`, red splat `#b83227`, blue splat `#2968b8`, green `#3b8a3e`, text `#e8dcc8` (Tailwind tokens in `src/index.css`).
 - Any change to inventory/bank/shop logic needs anti-dupe test coverage (`tests/inventory.test.ts`).
 - New skills must be added to `SKILLS` (xp.ts); `sanitizePlayer` then defaults missing keys to 0 XP, so old saves migrate. Add a migration test like `tests/mining.test.ts`.

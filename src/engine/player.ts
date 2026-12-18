@@ -22,6 +22,12 @@ export interface PlayerStats {
   oresMined: number;
 }
 
+/** One-time markers persisted on the save (e.g. account boosts that must never re-apply). */
+export interface PlayerFlags {
+  /** The Level 20 boost (`applyLevelBoost`) has been applied to this save. */
+  boost20?: boolean;
+}
+
 export interface Player {
   /** Save format version (v2 adds the Mining skill; older saves are migrated by sanitizePlayer). */
   version: 2;
@@ -35,6 +41,8 @@ export interface Player {
   combatStyle: CombatStyle;
   autoEat: boolean;
   stats: PlayerStats;
+  /** One-time markers (optional: saves without it simply have no flags set). */
+  flags?: PlayerFlags;
   createdAt: number;
   updatedAt: number;
 }
@@ -169,6 +177,10 @@ export function sanitizePlayer(raw: unknown): Player | null {
         base.stats.kills[k] = int(v, 0);
       }
     }
+  }
+  if (r.flags && typeof r.flags === 'object') {
+    const fl = r.flags as Record<string, unknown>;
+    if (fl.boost20 === true) base.flags = { ...base.flags, boost20: true };
   }
   base.createdAt = int(r.createdAt, base.createdAt, Number.MAX_SAFE_INTEGER);
   base.updatedAt = int(r.updatedAt, base.updatedAt, Number.MAX_SAFE_INTEGER);

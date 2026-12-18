@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { buy, sell, SHOP_STOCK, unequip, unmetRequirement } from '../../engine/economy.ts';
+import { buy, equip, sell, SHOP_STOCK, unequip, unmetRequirement } from '../../engine/economy.ts';
 import { EQUIP_SLOTS, getItem, sellPrice, TIER_INFO, type EquipSlot } from '../../engine/items.ts';
 import { gearBonuses, type Player } from '../../engine/player.ts';
 import { SKILL_NAMES } from '../../engine/xp.ts';
 import { maxHit, playerMelee } from '../../engine/combat.ts';
 import type { GameApi } from '../../game/useGameState.ts';
 import { fmtNum } from '../../lib/format.ts';
+import { useSlotSelection } from '../../lib/selection.ts';
 import { CoinsIcon, ItemIcon } from '../Icons.tsx';
+import { EquipButton, ItemActionSheet, ItemDetails } from '../ItemActionSheet.tsx';
 import { Panel } from '../ui.tsx';
 import { InventoryGrid } from './BagBankTab.tsx';
 
@@ -15,7 +17,9 @@ const SLOT_LABEL: Record<EquipSlot, string> = { weapon: 'Weapon', shield: 'Shiel
 export default function GearShopTab({ game }: { game: GameApi }) {
   const { player } = game;
   const [shopCat, setShopCat] = useState<'food' | 'weapon' | 'armour' | 'tools'>('tools');
-  const [sellSel, setSellSel] = useState<number | null>(null);
+  // Pinned to the item id: if background activity changes the slot, the sheet closes.
+  const [sellSelection, setSellSel] = useSlotSelection(player.inventory);
+  const sellSel = sellSelection?.index ?? null;
   const run = (r: { player: Player; ok: boolean; message: string }) => {
     if (r.ok) game.setPlayer(r.player);
     game.toast(r.message, r.ok ? 'good' : 'bad');
@@ -41,7 +45,11 @@ export default function GearShopTab({ game }: { game: GameApi }) {
               <button
                 key={slot}
                 className="slot aspect-auto! flex flex-col items-center justify-center p-1 min-h-[72px]"
-                onClick={() => id && run(unequip(player, slot))}
+                onClick={() =>
+                  id
+                    ? run(unequip(player, slot))
+                    : game.toast(`No ${SLOT_LABEL[slot].toLowerCase()} equipped. Tap gear in your Bag (or under Sell items below) and press Equip.`)
+                }
                 aria-label={d ? `Unequip ${d.name}` : `${SLOT_LABEL[slot]} slot empty`}
               >
                 {d ? <ItemIcon id={d.id} size={34} /> : <span className="w-[34px] h-[34px] opacity-20 border border-dashed border-parch-dim rounded" />}
@@ -66,7 +74,7 @@ export default function GearShopTab({ game }: { game: GameApi }) {
           </div>
         </div>
         <p className="text-[10px] text-parch-dim mt-1.5">
-          Tiers: {Object.values(TIER_INFO).map((t) => `${t.name} ${t.level}`).join(' → ')}. Tap a slot to unequip; equip from your Bag.
+          Tiers: {Object.values(TIER_INFO).map((t) => `${t.name} ${t.level}`).join(' → ')}. Tap a slot to unequip. To equip, tap gear in your Bag (or under Sell items) and press Equip.
         </p>
       </Panel>
 
@@ -126,21 +134,33 @@ export default function GearShopTab({ game }: { game: GameApi }) {
 
       <Panel title="Sell items" right={<span className="text-[10px] text-parch-dim">store pays 50% value</span>}>
         <InventoryGrid game={game} selected={sellSel} onSelect={setSellSel} />
-        {sellSlot && (
-          <div className="mt-2 flex items-center gap-1.5 p-2 rounded bg-black/30 border border-edge">
-            <ItemIcon id={sellSlot.id} size={28} />
-            <span className="flex-1 text-sm">
-              {getItem(sellSlot.id).name} <span className="text-gold font-mono text-xs">{sellPrice(sellSlot.id)} gp ea</span>
-            </span>
-            <button className="btn text-xs" onClick={() => (run(sell(player, sellSel!, 1)), setSellSel(null))}>
+        <p className="text-[10px] text-parch-dim mt-1.5">Tap an item to sell it — or equip gear straight from here.</p>
+      </Panel>
+
+      {sellSlot && sellSel !== null && (
+        <ItemActionSheet
+          key={`sell-${sellSel}-${sellSlot.id}`}
+          id={sellSlot.id}
+          qty={sellSlot.qty}
+          subtitle={
+            <>
+              Store pays <span className="text-gold font-mono">{fmtNum(sellPrice(sellSlot.id))} gp</span> each
+            </>
+          }
+          onClose={() => setSellSel(null)}
+        >
+          <ItemDetails id={sellSlot.id} player={player} />
+          <div className="grid grid-cols-3 gap-1.5">
+            {getItem(sellSlot.id).slot && <EquipButton id={sellSlot.id} player={player} onEquip={() => (run(equip(player, sellSel)), setSellSel(null))} />}
+            <button className="btn text-sm" onClick={() => (run(sell(player, sellSel, 1)), setSellSel(null))}>
               Sell 1
             </button>
-            <button className="btn btn-gold text-xs" onClick={() => (run(sell(player, sellSel!, 'all')), setSellSel(null))}>
+            <button className="btn btn-gold text-sm" onClick={() => (run(sell(player, sellSel, 'all')), setSellSel(null))}>
               Sell All
             </button>
           </div>
-        )}
-      </Panel>
+        </ItemActionSheet>
+      )}
     </div>
   );
 }

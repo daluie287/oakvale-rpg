@@ -99,6 +99,11 @@ button:disabled {
   border-radius: 4px;
   box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5);
 }
+/* Selected slot (Tailwind's ring-* can't win over the unlayered .slot box-shadow above). */
+.slot.slot-selected {
+  border-color: #d4a843;
+  box-shadow: 0 0 0 2px #d4a843, inset 0 0 10px rgba(212, 168, 67, 0.3);
+}
 
 /* Floating combat text */
 .fx {
@@ -206,3 +211,13 @@ button:disabled {
   line-height: 1.5;
   font-weight: 600;
 }
+
+/* Item action sheet: pinned just above the fixed bottom tab bar (56 px buttons + 2 px border). */
+:root { --tabbar-h: 58px; }
+.item-sheet {
+  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+  max-height: calc(100dvh - var(--tabbar-h) - env(safe-area-inset-bottom) - env(safe-area-inset-top) - 72px);
+  animation: sheet-in 0.14s ease-out;
+}
+@keyframes sheet-in { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .item-sheet { animation: none; } }

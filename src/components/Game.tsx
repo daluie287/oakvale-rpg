@@ -4,6 +4,7 @@ import { SKILL_NAMES } from '../engine/xp.ts';
 import { useGameState } from '../game/useGameState.ts';
 import { api } from '../lib/api.ts';
 import { createSaveScheduler, type SaveScheduler } from '../lib/saveScheduler.ts';
+import { createServerUploader, type ServerSync } from '../lib/serverLoad.ts';
 import { localSave, saveGuest, saveServerBackup, type Session, type Settings } from '../lib/storage.ts';
 import Hud, { type SyncStatus } from './Hud.tsx';
 import SettingsModal from './SettingsModal.tsx';
@@ -19,8 +20,9 @@ import { usedSlots, INVENTORY_SIZE } from '../engine/inventory.ts';
 const SERVER_SAVE_DEBOUNCE = 2000;
 const SERVER_SAVE_MAX_WAIT = 8000;
 
-export default function Game({ session, initial, settings, onSettings, onLogout }: {
-  session: Session; initial: Player; settings: Settings; onSettings: (s: Settings) => void; onLogout: () => void;
+export default function Game({ session, initial, boosted = false, boostEligible = false, serverSync, settings, onSettings, onLogout }: {
+  session: Session; initial: Player; boosted?: boolean; boostEligible?: boolean; serverSync?: ServerSync;
+  settings: Settings; onSettings: (s: Settings) => void; onLogout: () => void;
 }) {
   const [tab, setTab] = useState<TabId>('world');
   const [showSettings, setShowSettings] = useState(false);
@@ -28,8 +30,15 @@ export default function Game({ session, initial, settings, onSettings, onLogout 
   const latest = useRef(initial);
   const localTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Server mode: uploads go through this (it reconciles an unverified load before the first PUT).
+  const uploaderRef = useRef<ReturnType<typeof createServerUploader> | null>(null);
+  // Set once useGameState exists (below); the uploader swaps in an adopted server save through it.
+  const gameRef = useRef<{ setPlayer: (p: Player) => void; toast: (t: string, k?: 'good' | 'bad' | 'info') => void } | null>(null);
+
   const persistLocal = useCallback(() => {
     const p = latest.current;
+    // A blank stand-in (server unreachable, no backup) must never become a "newer" device backup.
+    if (session.mode === 'server' && uploaderRef.current?.unverifiedFallback) return;
     if (session.mode === 'server') saveServerBackup(session.username, p);
     else if (session.guest) saveGuest(p);
     else localSave(session.username, p);
@@ -39,13 +48,27 @@ export default function Game({ session, initial, settings, onSettings, onLogout 
   const schedulerRef = useRef<SaveScheduler | null>(null);
   useEffect(() => {
     if (session.mode !== 'server') return;
+    const uploader = createServerUploader({
+      sync: serverSync,
+      boostEligible,
+      getSave: () => api.getSave(session.serverUrl, session.token),
+      putSave: (p, opts) => api.putSave(session.serverUrl, session.token, p, opts),
+      latest: () => latest.current,
+      replace: (p, { adopted, boosted: b }) => {
+        latest.current = p;
+        gameRef.current?.setPlayer(p); // → onChange: backs it up and marks it dirty for upload
+        if (adopted) gameRef.current?.toast('Loaded your saved progress from the server.', 'good');
+        if (b) gameRef.current?.toast('Level 20 boost applied — all skills are now at least level 20!', 'good');
+      },
+    });
+    uploaderRef.current = uploader;
     const sched = createSaveScheduler({
       debounceMs: SERVER_SAVE_DEBOUNCE,
       maxWaitMs: SERVER_SAVE_MAX_WAIT,
       save: async ({ keepalive }) => {
         setSync('saving');
         try {
-          await api.putSave(session.serverUrl, session.token, latest.current, { keepalive });
+          await uploader.save({ keepalive });
           setSync('synced');
         } catch (e) {
           setSync('offline');
@@ -55,7 +78,10 @@ export default function Game({ session, initial, settings, onSettings, onLogout 
     });
     schedulerRef.current = sched;
     // Anything changed before the scheduler existed (e.g. a fast first tick) still gets saved.
-    if (latest.current !== initial) sched.markDirty();
+    // A save boosted on load (App.enterGame) is new too: upload it through the normal path.
+    // So is a device backup newer than the server save (e.g. a boost whose upload failed before a
+    // reload), and an unverified load must reconcile with the server as soon as it can.
+    if (latest.current !== initial || boosted || (serverSync && serverSync.state !== 'synced')) sched.markDirty();
     return () => {
       void sched.flush({ keepalive: true });
       sched.dispose();
@@ -81,6 +107,14 @@ export default function Game({ session, initial, settings, onSettings, onLogout 
   );
 
   const game = useGameState(initial, onChange);
+  gameRef.current = game;
+
+  const announced = useRef(false);
+  useEffect(() => {
+    if (!boosted || announced.current) return;
+    announced.current = true;
+    game.toast('Level 20 boost applied — all skills are now at least level 20!', 'good');
+  }, [boosted, game]);
 
   // Flush saves when the app is backgrounded / closed (iOS kills tabs aggressively).
   useEffect(() => {
