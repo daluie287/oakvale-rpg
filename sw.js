@@ -6,13 +6,13 @@
    per-origin, so we must only ever touch caches we own. */
 const CACHE_PREFIX = 'oakvale-rpg-';
 // `npm run build` (scripts/generate-sw-manifest.mjs) appends a content hash so each deploy gets a fresh cache.
-const VERSION = CACHE_PREFIX + 'v1' + "-1e409c6a1e";
+const VERSION = CACHE_PREFIX + 'v1' + "-c3a3d3d11e";
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 // Every emitted JS/CSS/HTML/icon file (incl. the lazy WorldViewport3D chunk), injected at build time.
 const BUILD_ASSETS = [
-  "./assets/WorldViewport3D-0h7_sEnU.js",
-  "./assets/index-DyEHw__b.css",
-  "./assets/index-nYuEByIy.js",
+  "./assets/WorldViewport3D-Bqnp6nsQ.js",
+  "./assets/index-BHL3fg6P.js",
+  "./assets/index-jvsqzntd.css",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon.svg",
