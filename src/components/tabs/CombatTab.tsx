@@ -3,7 +3,9 @@ import { maxHit, playerMelee, STYLE_INFO } from '../../engine/combat.ts';
 import { getItem } from '../../engine/items.ts';
 import { getMonster, ZONES } from '../../engine/monsters.ts';
 import { maxHp, playerCombatLevel, type CombatStyle } from '../../engine/player.ts';
-import { gearTints, type GameApi } from '../../game/useGameState.ts';
+import { bestPickaxe, GATHER_NODES } from '../../engine/skilling.ts';
+import { SKILL_NAMES } from '../../engine/xp.ts';
+import { gatherAction, gearTints, type GameApi } from '../../game/useGameState.ts';
 import { ItemIcon, MonsterGlyph, UiIcon } from '../Icons.tsx';
 import { Bar, Panel, Toggle } from '../ui.tsx';
 import Viewport from '../Viewport.tsx';
@@ -25,7 +27,8 @@ export function ChatBox({ messages }: { messages: { id: number; text: string; co
 
 export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi; use3D: boolean; onWebGLFail: () => void }) {
   const { player, spawns, targetKey, zone } = game;
-  const gear = useMemo(() => gearTints(player), [player.equipment]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = bestPickaxe(player);
+  const gear = useMemo(() => gearTints(player), [player.equipment, pick?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const entities = useMemo<ViewEntity[]>(
     () =>
       spawns.map((s) => {
@@ -36,6 +39,13 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
   );
   const mhp = maxHp(player);
   const fighting = game.activity.type === 'combat';
+  const gathering = game.activity.type === 'gather' ? game.activity : null;
+  const gatherNode = gathering ? GATHER_NODES[gathering.nodeId] : null;
+  const sceneActivity = useMemo(
+    () => (gathering?.spot ? { spot: gathering.spot, action: gatherAction(gathering.nodeId) } : null),
+    [gathering?.spot, gathering?.nodeId], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const walkTarget = (key: string) => game.target(key, { walk: use3D });
   const target = spawns.find((s) => s.key === targetKey);
   const foods = player.inventory
     .map((s, i) => ({ s, i }))
@@ -69,10 +79,15 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
           entities={entities}
           player={{ name: player.name, hp: player.hp, maxHp: mhp, gear }}
           targetKey={targetKey}
-          onTarget={game.target}
+          onTarget={walkTarget}
+          onResource={game.tapResource}
+          onGround={game.walkTo}
+          onArrive={game.arrive}
+          onSceneActive={game.setSceneActive}
+          activity={sceneActivity}
           fx={game.fx}
           walkToTarget
-          progress={fighting ? game.progress : undefined}
+          progress={fighting || gathering ? game.progress : undefined}
         />
       </div>
 
@@ -86,7 +101,7 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
               key={s.key}
               className={`btn flex items-center gap-1 px-1.5 py-1 text-left ${selected ? 'btn-active' : ''}`}
               disabled={s.dead}
-              onClick={() => game.target(s.key)}
+              onClick={() => walkTarget(s.key)}
             >
               <MonsterGlyph shape={m.shape} color={m.color} size={30} />
               <span className="flex-1 min-w-0">
@@ -97,6 +112,30 @@ export default function CombatTab({ game, use3D, onWebGLFail }: { game: GameApi;
           );
         })}
       </div>
+
+      {gathering && gatherNode && (
+        <Panel>
+          <div className="flex items-center gap-2">
+            <ItemIcon id={gatherNode.product} size={30} />
+            <div className="flex-1 min-w-0">
+              <div className="text-sm truncate">
+                {SKILL_NAMES[gatherNode.skill]}: {gatherNode.name}
+              </div>
+              <div className="text-[10px] font-mono text-parch-dim truncate">
+                {gatherNode.skill === 'mining'
+                  ? pick
+                    ? `${pick.name} · ${pick.speed}x speed`
+                    : 'No pickaxe!'
+                  : 'Tap ground to walk away'}
+              </div>
+              <Bar value={game.progress} max={1} color="#d4a843" back="#1a1714" height={6} />
+            </div>
+            <button className="btn btn-red" onClick={game.stopActivity}>
+              Stop
+            </button>
+          </div>
+        </Panel>
+      )}
 
       {/* Status & actions */}
       <Panel>

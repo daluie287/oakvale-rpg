@@ -1,10 +1,11 @@
 # ⚔ Oakvale RPG
 
-A mobile-first, low-poly **3D retro RPG** inspired by classic tick-based MMOs. Train skills, fight your way from
+A mobile-first, low-poly **3D retro RPG** inspired by classic tick-based MMOs. Train skills, mine ore, fish and chop
+your way around a free-roam world, fight your way from
 chickens to **Emberfang the Wyrm**, and raid **The Goblin King's Vault** Party Quest with AI companions — or live
 with friends over WebSockets.
 
-- **Frontend:** React 19 · TypeScript · Vite · Tailwind CSS v4 · Three.js (all procedural geometry — zero external assets)
+- **Frontend:** React 19 · TypeScript · Vite · Tailwind CSS v4 · Three.js (procedural geometry + `<canvas>`-generated textures — zero external assets)
 - **Backend (optional):** Node 24 · Express 5 · `node:sqlite` · `ws`
 - **Offline-first PWA:** works fully on GitHub Pages with `localStorage` saves; add the server for accounts, cloud saves, leaderboard and live co-op.
 
@@ -28,19 +29,49 @@ shared Party Quest engine from `src/engine/pq.ts`).
 2. Share → **Add to Home Screen** for a full-screen, offline-capable app.
 3. Tap **Quick Play** (guest) or create a username + 4-digit PIN.
 
-Controls: tap a monster in the 3D world (or the quick-target buttons) to fight; drag horizontally to rotate the camera;
-the ↻ button resets it. Toggle **3D/2D** in the top bar — 2D mode is also used automatically if WebGL is unavailable.
+Controls (v2 free tap-to-walk):
+
+- **Tap the ground** to walk there (a gold click-ring marks the spot). Taps in the river / lava or inside buildings snap
+  to the nearest walkable edge, and the player automatically routes over the bridge to reach the far bank.
+- **Tap a monster** (or a quick-target button) to walk up and fight it.
+- **Tap a tree, ore rock or fishing spot** to stop fighting, walk over and start Woodcutting / Mining / Fishing.
+- **Drag** horizontally to orbit the camera (it smoothly follows the player); ↻ resets it. Vertical swipes scroll the
+  page and never count as taps (2D `Math.hypot > 8px` drag threshold).
+- Toggle **3D/2D** in the top bar — 2D mode (also used automatically if WebGL is unavailable) shows the same monsters,
+  trees, rocks and fishing spots as tappable cards.
+
+New adventurers start with **500 GP** — enough for a Bronze (120 gp) or Iron (350 gp) pickaxe from the General Store.
 
 ## Game overview
 
 | Feature | Details |
 | --- | --- |
-| Skills | Attack, Strength, Defence, Hitpoints (starts at 10), Woodcutting, Fishing, Cooking — classic exponential XP curve, ~3× faster |
+| Skills | Attack, Strength, Defence, Hitpoints (starts at 10), Woodcutting, Fishing, Cooking, **Mining** — classic exponential XP curve, ~3× faster |
+| Mining | Copper (Lv 1, ~15 gp) · Iron (15, ~35 gp) · Coal (30, ~65 gp) · Mithril (45, ~120 gp) · Adamantite (60, ~230 gp) · Runite (75, ~450 gp). Needs a pickaxe: Bronze 1.15× · Iron 1.30× · Steel 1.50× · Mithril 1.75× · Rune 2.10× swing speed. The best pickaxe you own (bag or bank) whose level you meet is used automatically |
+| World | Every zone has a river (water / dark canal / lava) with a plank, stone or basalt bridge, layered swaying trees, metallic ore boulders and rippling fishing spots — all tappable in 3D and 2D |
 | Combat | 1.8 s ticks, accuracy vs defence rolls, Accurate / Aggressive / Defensive styles, red & blue hitsplats, XP drops, auto-eat < 40 %, flee, safe respawn |
 | Zones | Oakvale Farm → Goblin Woods → Barrows Crypt → Ashen Peak (boss: Emberfang the Wyrm, Lv 45) |
 | Items | 28-slot inventory (stackables stack), unlimited bank, 5 equipment slots, Bronze → Iron → Steel → Mithril → Adamant → Runite |
-| Shop | Oakvale General Store & Smithy: buy gear/food, sell loot at 50 % value |
+| Shop | Oakvale General Store & Smithy: buy pickaxes, gear and food; sell loot and ore at 50 % value |
+| Saves | v1 saves migrate automatically (missing `mining` → 0 XP / Lv 1); the server re-sanitizes stored saves at startup so the leaderboard Total Level includes all 8 skills |
 | Party Quest | 3 stages — Vault Gatekeepers → The War Shaman → King Grimgor. Solo with Sir Alan (tank) & Lyra (healer), or live co-op with up to 4 players via 4-digit room codes |
+
+## Graphics (v2)
+
+- ACES filmic tone mapping (exposure 1.08), sRGB output, soft PCF shadows from a 1024² sun shadow map (512² and
+  pixel ratio ≤ 1.5 on touch / narrow screens) whose tight frustum follows the player (snapped to texels to avoid
+  shimmer), hemisphere sky light and per-zone `FogExp2`.
+- Mobile-friendly shadow budget: only key foreground objects cast (player, monsters, resource trees / rocks, buildings,
+  bridges — ≤ 80 per zone); flowers, tufts, pebbles, reeds and lava cracks are drawn as `InstancedMesh` batches.
+- Per-zone sky dome gradients: bright day (Farm), twilight (Woods), moonlit mist (Crypt), volcanic glow (Ashen Peak),
+  torchlit vault (Party Quest).
+- `src/world/textures.ts` draws tileable grass, dirt/cobble, bark, foliage, mossy stone, water ripples and lava on
+  `<canvas>` once, caches them and disposes them with the scene. Water / lava scroll every frame.
+- Characters and monsters are sculpted from capsules, spheres, lathes and tapered tubes with smooth shading, with
+  idle breathing, walk gait and attack / chop / mine / fish animations.
+
+> Three r18x removed `PCFSoftShadowMap` (it now logs a warning and falls back), so the renderer requests
+> `PCFShadowMap`, which is the soft, radius-aware filter in this version.
 
 ## Deploying
 
@@ -83,7 +114,8 @@ PINs are hashed with salted `scrypt` and compared with `timingSafeEqual`; sessio
 
 ```
 src/engine/      pure, tested game logic (xp, combat, skilling, inventory, economy, pq)
-src/world/       Three.js SceneManager, procedural builders, zones, floating-text overlay
+src/world/       Three.js SceneManager, characters (sculpted rigs + animation), props, zones,
+                 textures (procedural CanvasTextures), navigation (pure tap-to-walk pathing), fx overlay
 src/components/  React UI (HUD, tabs, viewports, login, settings)
 src/game/        useGameState: wires timers/ticks to the engine
 src/lib/         storage (local accounts, export/import), API client

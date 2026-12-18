@@ -9,12 +9,13 @@ import {
 } from '../engine/combat.ts';
 import { getItem, TIER_INFO, type TierId } from '../engine/items.ts';
 import { getMonster, ZONE_MAP, type ZoneId } from '../engine/monsters.ts';
-import { maxHp, type Player } from '../engine/player.ts';
-import { cook, gather, GATHER_NODES, RECIPE_MAP } from '../engine/skilling.ts';
+import { level, maxHp, type Player } from '../engine/player.ts';
+import { bestPickaxe, cook, gather, GATHER_NODES, isGatherNode, pickaxeHint, RECIPE_MAP, skillTickMs } from '../engine/skilling.ts';
 import { SKILL_NAMES, SKILL_SHORT, type SkillId } from '../engine/xp.ts';
 import { makeFx, type FxEvent } from '../world/fx.ts';
 import { PLAYER_KEY } from '../world/constants.ts';
-import type { GearTints } from '../world/builders.ts';
+import type { GearTints } from '../world/characters.ts';
+import { findResource, resourcesFor } from '../world/navigation.ts';
 
 export interface Toast {
   id: number;
@@ -39,10 +40,24 @@ export interface Spawn {
 export type Activity =
   | { type: 'idle' }
   | { type: 'combat' }
-  | { type: 'gather'; nodeId: string }
+  /** `spot` = the world resource key (`res:<zone>:<node>`) the player works at, if any. */
+  | { type: 'gather'; nodeId: string; spot?: string }
   | { type: 'cook'; rawId: string };
 
 export const RESPAWN_MS = 4000;
+/**
+ * Safety cap while the 3D scene is mounted & visible: we normally wait for its real arrival report
+ * (cross-river walks take ~7–9 s), this only guards against a scene that silently stops reporting.
+ */
+export const APPROACH_TIMEOUT_MS = 18000;
+/** First swing lands this long after arriving next to a monster. */
+const FIRST_SWING_MS = 350;
+
+/** Which animation the 3D player plays for a gathering skill. */
+export function gatherAction(nodeId: string): 'chop' | 'mine' | 'fish' {
+  const skill = GATHER_NODES[nodeId]?.skill;
+  return skill === 'mining' ? 'mine' : skill === 'fishing' ? 'fish' : 'chop';
+}
 const MAX_FX = 60;
 const MAX_MSGS = 40;
 
@@ -58,7 +73,7 @@ export function gearTints(p: Player): GearTints {
     const id = p.equipment[slot];
     return id ? (getItem(id).tier as TierId | undefined) : undefined;
   };
-  return { weapon: t('weapon'), shield: t('shield'), helm: t('helm'), body: t('body'), legs: t('legs') };
+  return { weapon: t('weapon'), shield: t('shield'), helm: t('helm'), body: t('body'), legs: t('legs'), pickaxe: bestPickaxe(p)?.tier };
 }
 
 export function tierColor(t?: TierId) {
@@ -83,6 +98,11 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   const [activity, setActivityState] = useState<Activity>({ type: 'idle' });
   const activityRef = useRef<Activity>(activity);
   const lastTickRef = useRef(0);
+  /** Pending walk-up (3D): ticks wait until the scene reports arrival or the deadline passes. */
+  const approachRef = useRef<{ key: string; deadline: number } | null>(null);
+  /** True while a 3D world viewport is mounted and visible (it walks the player and reports arrival). */
+  const sceneActiveRef = useRef(false);
+  const zoneRef = useRef<ZoneId>('farm');
   const [progress, setProgress] = useState(0);
   const [autoFight, setAutoFightState] = useState(true);
   const autoFightRef = useRef(autoFight);
@@ -134,7 +154,22 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     activityRef.current = a;
     setActivityState(a);
     lastTickRef.current = performance.now();
+    // Any activity replacement drops a pending walk-up; callers that walk register a new one after.
+    approachRef.current = null;
     setProgress(0);
+  }, []);
+
+  /**
+   * Ticks for `key` wait until arrive(key) — only while a 3D scene is walking the player there.
+   * Without one (2D / hidden / unmounted) there is no walk to wait for, so nothing is registered.
+   */
+  const approach = useCallback((key: string) => {
+    approachRef.current = sceneActiveRef.current ? { key, deadline: performance.now() + APPROACH_TIMEOUT_MS } : null;
+  }, []);
+
+  /** The 3D viewport reports whether it is mounted & visible (see WorldViewport3D). */
+  const setSceneActive = useCallback((active: boolean) => {
+    sceneActiveRef.current = active;
   }, []);
 
   const updateSpawns = useCallback((fn: (s: Spawn[]) => Spawn[]) => {
@@ -154,20 +189,28 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
   const setZone = useCallback(
     (z: ZoneId) => {
       stopCombat();
+      if (activityRef.current.type === 'gather' && activityRef.current.spot) setActivity({ type: 'idle' });
+      approachRef.current = null;
+      zoneRef.current = z;
       setZoneState(z);
       const s = spawnsFor(z);
       spawnsRef.current = s;
       setSpawns(s);
       message(`You travel to ${ZONE_MAP[z].name}.`);
     },
-    [stopCombat, message],
+    [stopCombat, message, setActivity],
   );
 
+  /**
+   * Attack a monster. With `walk` (3D world), the first swing waits until the scene reports
+   * the player has walked up to it (see arrive), so crossing the river never starts a fight from afar.
+   */
   const target = useCallback(
-    (key: string) => {
+    (key: string, opts: { walk?: boolean } = {}) => {
       const sp = spawnsRef.current.find((s) => s.key === key);
       if (!sp || sp.dead) return;
       if (playerRef.current.hp <= 0) return;
+      const switching = targetRef.current !== key;
       targetRef.current = key;
       setTargetKey(key);
       const enc = startEncounter(sp.monsterId);
@@ -178,8 +221,10 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
         // Short walk-up before the first swing.
         lastTickRef.current = performance.now() - TICK_MS + 650;
       }
+      if (opts.walk && switching) approach(key);
+      else if (!opts.walk) approachRef.current = null;
     },
-    [setActivity],
+    [setActivity, approach],
   );
 
   const flee = useCallback(() => {
@@ -296,7 +341,14 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     setPlayer(res.player);
     if (res.success && res.xp) {
       const skill: SkillId = a.type === 'cook' ? 'cooking' : GATHER_NODES[a.nodeId].skill;
-      pushFx([makeFx('xp', PLAYER_KEY, `+${res.xp} ${SKILL_SHORT[skill]}`)]);
+      const out = [makeFx('xp', PLAYER_KEY, `+${res.xp} ${SKILL_SHORT[skill]}`)];
+      if (a.type === 'gather') {
+        out.push(makeFx('loot', PLAYER_KEY, `+1 ${getItem(GATHER_NODES[a.nodeId].product).name}`));
+        if (a.spot) out.push(makeFx('node', a.spot));
+      }
+      pushFx(out);
+    } else if (a.type === 'gather' && a.spot && res.ok) {
+      pushFx([makeFx('node', a.spot)]);
     }
     if (res.success || res.stop || a.type === 'cook') message(res.message, res.success ? undefined : res.stop ? '#e07060' : '#a89a84');
     if (res.levelUp) celebrate(res.levelUp.skill, res.levelUp.level);
@@ -306,14 +358,73 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     }
   }, [setPlayer, pushFx, message, celebrate, toast, setActivity]);
 
+  /**
+   * Start gathering. `spot` pins the world node to stand at (defaults to a matching node in the
+   * current zone, purely visual); `walk` makes the first attempt wait for the 3D walk-up.
+   */
   const startGather = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, opts: { spot?: string; walk?: boolean } = {}) => {
+      if (!isGatherNode(nodeId)) return;
+      const node = GATHER_NODES[nodeId];
       stopCombat();
-      setActivity({ type: 'gather', nodeId });
-      message(GATHER_NODES[nodeId].skill === 'woodcutting' ? `You begin chopping the ${GATHER_NODES[nodeId].name}.` : `You start fishing for ${GATHER_NODES[nodeId].name}.`);
+      const spot = opts.spot ?? resourcesFor(zoneRef.current).find((r) => r.nodeId === nodeId)?.key;
+      setActivity({ type: 'gather', nodeId, spot });
+      if (opts.walk && spot) approach(spot);
+      message(
+        node.skill === 'woodcutting'
+          ? `You begin chopping the ${node.name}.`
+          : node.skill === 'mining'
+            ? `You start mining the ${node.name.toLowerCase()} with your ${bestPickaxe(playerRef.current)?.name.toLowerCase() ?? 'bare hands'}.`
+            : `You start fishing for ${node.name}.`,
+      );
     },
-    [setActivity, stopCombat, message],
+    [setActivity, stopCombat, message, approach],
   );
+
+  /** Tap on a tree / ore rock / fishing spot in the world: stop fighting, walk over, start skilling. */
+  const tapResource = useCallback(
+    (key: string) => {
+      const r = findResource(key);
+      if (!r || !key.startsWith(`res:${zoneRef.current}:`)) return;
+      const a = activityRef.current;
+      if (a.type === 'gather' && a.spot === key) return; // already working it
+      const node = GATHER_NODES[r.nodeId];
+      const p = playerRef.current;
+      if (level(p, node.skill) < node.level) {
+        const msg = `You need ${SKILL_NAMES[node.skill]} level ${node.level} to ${node.skill === 'mining' ? 'mine' : node.skill === 'fishing' ? 'fish' : 'cut'} this.`;
+        toast(msg, 'bad');
+        message(msg, '#e07060');
+        return;
+      }
+      if (node.skill === 'mining' && !bestPickaxe(p)) {
+        const msg = `You need a pickaxe to mine this rock. ${pickaxeHint(p)}`;
+        toast(msg, 'bad');
+        message(msg, '#e07060');
+        return;
+      }
+      startGather(r.nodeId, { spot: key, walk: true });
+    },
+    [startGather, toast, message],
+  );
+
+  /** Free tap-to-walk on the ground: cleanly drops whatever the player was doing. */
+  const walkTo = useCallback(() => {
+    const a = activityRef.current;
+    approachRef.current = null;
+    if (a.type === 'combat') {
+      if (encRef.current) message('You walk away from the fight.');
+      stopCombat();
+    } else if (a.type !== 'idle') setActivity({ type: 'idle' });
+  }, [stopCombat, setActivity, message]);
+
+  /** The 3D scene reports the player reached `key` (monster or resource spot). */
+  const arrive = useCallback((key: string) => {
+    const ap = approachRef.current;
+    if (!ap || ap.key !== key) return;
+    approachRef.current = null;
+    const now = performance.now();
+    lastTickRef.current = activityRef.current.type === 'combat' ? now - TICK_MS + FIRST_SWING_MS : now;
+  }, []);
 
   const startCook = useCallback(
     (rawId: string) => {
@@ -370,6 +481,16 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       }
       const a = activityRef.current;
       if (a.type === 'idle') return;
+      const ap = approachRef.current;
+      if (ap) {
+        if (sceneActiveRef.current && now < ap.deadline) {
+          setProgress(0);
+          return;
+        }
+        // 3D scene went away (unmounted / hidden) or never reported arrival: start anyway.
+        approachRef.current = null;
+        lastTickRef.current = a.type === 'combat' ? now - TICK_MS + FIRST_SWING_MS : now;
+      }
       if (a.type === 'combat' && !encRef.current && !autoFightRef.current) {
         // Respawn wait with Auto-Fight off: nothing to fight, drop back to idle.
         tickFns.current.stopCombat();
@@ -377,8 +498,9 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
       }
       const waiting = a.type === 'combat' && !encRef.current;
       const elapsed = now - lastTickRef.current;
-      setProgress(waiting ? 0 : Math.min(1, elapsed / TICK_MS));
-      if (!waiting && elapsed >= TICK_MS) {
+      const interval = a.type === 'gather' ? skillTickMs(playerRef.current, a.nodeId) : TICK_MS;
+      setProgress(waiting ? 0 : Math.min(1, elapsed / interval));
+      if (!waiting && elapsed >= interval) {
         lastTickRef.current = now;
         if (a.type === 'combat') tickFns.current.doCombatTick();
         else tickFns.current.doSkillTick();
@@ -393,9 +515,11 @@ export function useGameState(initial: Player, onChange: (p: Player) => void) {
     () => ({
       player, setPlayer, toasts, toast, levelUp, messages, message, fx, pushFx, zone, setZone, spawns, targetKey, target, flee, eat,
       activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate,
+      tapResource, walkTo, arrive, setSceneActive,
     }),
     [player, setPlayer, toasts, toast, levelUp, messages, message, fx, pushFx, zone, setZone, spawns, targetKey, target, flee, eat,
-      activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate],
+      activity, progress, startGather, startCook, stopActivity, autoFight, setAutoFight, styleSkill, celebrate,
+      tapResource, walkTo, arrive, setSceneActive],
   );
 }
 

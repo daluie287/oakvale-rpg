@@ -16,7 +16,7 @@ import {
 import { SHOP_STOCK, addToBank, buy, canEquip, deposit, depositInventory, equip, grantPQLoot, sell, unequip, withdraw } from '../src/engine/economy.ts';
 import { EQUIP_SLOTS, ITEM_LIST, SELL_RATIO, getItem, isItem, sellPrice, type EquipSlot } from '../src/engine/items.ts';
 import { HITPOINTS_START_XP, SKILLS, xpForLevel, type SkillId } from '../src/engine/xp.ts';
-import { MAX_GP, MAX_XP, maxHp, newPlayer, sanitizePlayer, type Player } from '../src/engine/player.ts';
+import { MAX_GP, MAX_XP, maxHp, newPlayer, sanitizePlayer, STARTER_GP, type Player } from '../src/engine/player.ts';
 import { mulberry32, randInt, type Rng } from '../src/engine/rng.ts';
 
 function player(over: Partial<Player> = {}, levels: Partial<Record<SkillId, number>> = {}): Player {
@@ -533,7 +533,7 @@ describe('sanitizePlayer', () => {
     expect(s.xp.defence).toBe(1000);
     expect(s.xp.cooking).toBe(0);
     expect(s.xp.hitpoints).toBe(HITPOINTS_START_XP);
-    expect(s.gp).toBe(50);
+    expect(s.gp).toBe(STARTER_GP);
     expect(s.combatStyle).toBe('accurate');
     expect(s.autoEat).toBe(true);
     expect(s.stats.deaths).toBe(0);

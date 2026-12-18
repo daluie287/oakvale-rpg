@@ -2,7 +2,7 @@ import type { SkillId } from './xp.ts';
 
 export type EquipSlot = 'weapon' | 'shield' | 'helm' | 'body' | 'legs';
 export const EQUIP_SLOTS: EquipSlot[] = ['weapon', 'shield', 'helm', 'body', 'legs'];
-export type ItemKind = 'gear' | 'food' | 'raw' | 'log' | 'resource' | 'gem' | 'trophy' | 'junk';
+export type ItemKind = 'gear' | 'food' | 'raw' | 'log' | 'ore' | 'tool' | 'resource' | 'gem' | 'trophy' | 'junk';
 
 export interface Bonuses {
   att: number;
@@ -22,6 +22,8 @@ export interface ItemDef {
   tier?: TierId;
   bonuses?: Bonuses;
   req?: { skill: SkillId; level: number };
+  /** Pickaxes: Mining speed multiplier (shorter swing interval). */
+  speed?: number;
   /** Hex colour used for icons and 3D tints. */
   color: string;
   icon: IconId;
@@ -30,7 +32,7 @@ export interface ItemDef {
 
 export type IconId =
   | 'sword' | 'shield' | 'helm' | 'body' | 'legs' | 'fish' | 'meat' | 'log' | 'feather'
-  | 'bone' | 'hide' | 'gem' | 'trophy' | 'bread' | 'burnt' | 'crown' | 'coins';
+  | 'bone' | 'hide' | 'gem' | 'trophy' | 'bread' | 'burnt' | 'crown' | 'coins' | 'ore' | 'pickaxe';
 
 export const TIERS = ['bronze', 'iron', 'steel', 'mithril', 'adamant', 'rune'] as const;
 export type TierId = (typeof TIERS)[number];
@@ -108,9 +110,41 @@ const BASE_ITEMS: ItemDef[] = [
   { id: 'oak_logs', name: 'Oak Logs', kind: 'log', stackable: false, value: 20, color: '#a87a48', icon: 'log' },
   { id: 'willow_logs', name: 'Willow Logs', kind: 'log', stackable: false, value: 45, color: '#9a9a52', icon: 'log' },
   { id: 'maple_logs', name: 'Maple Logs', kind: 'log', stackable: false, value: 90, color: '#c0703a', icon: 'log' },
+  // Ores (Mining) — store pays SELL_RATIO of value: ~15 / 35 / 65 / 120 / 230 / 450 gp.
+  { id: 'copper_ore', name: 'Copper Ore', kind: 'ore', stackable: false, value: 30, color: '#c8743a', icon: 'ore' },
+  { id: 'iron_ore', name: 'Iron Ore', kind: 'ore', stackable: false, value: 70, color: '#8a5a48', icon: 'ore' },
+  { id: 'coal', name: 'Coal', kind: 'ore', stackable: false, value: 130, color: '#2a2a2e', icon: 'ore' },
+  { id: 'mithril_ore', name: 'Mithril Ore', kind: 'ore', stackable: false, value: 240, color: '#4a5fa8', icon: 'ore' },
+  { id: 'adamantite_ore', name: 'Adamantite Ore', kind: 'ore', stackable: false, value: 460, color: '#3f8a52', icon: 'ore' },
+  { id: 'runite_ore', name: 'Runite Ore', kind: 'ore', stackable: false, value: 900, color: '#3fb6c8', icon: 'ore' },
 ];
 
-export const ITEM_LIST: ItemDef[] = [...BASE_ITEMS, ...gearItems()];
+/** Pickaxe tiers: the best one you own (bag, bank or equipped) whose Mining level you meet is used automatically. */
+export const PICKAXE_INFO: { tier: TierId; level: number; price: number; speed: number }[] = [
+  { tier: 'bronze', level: 1, price: 120, speed: 1.15 },
+  { tier: 'iron', level: 10, price: 350, speed: 1.3 },
+  { tier: 'steel', level: 25, price: 950, speed: 1.5 },
+  { tier: 'mithril', level: 40, price: 2400, speed: 1.75 },
+  { tier: 'rune', level: 60, price: 6500, speed: 2.1 },
+];
+
+function pickaxeItems(): ItemDef[] {
+  return PICKAXE_INFO.map((p) => ({
+    id: `${p.tier}_pickaxe`,
+    name: `${TIER_INFO[p.tier].name === 'Runite' ? 'Rune' : TIER_INFO[p.tier].name} Pickaxe`,
+    kind: 'tool' as const,
+    stackable: false,
+    value: p.price,
+    tier: p.tier,
+    speed: p.speed,
+    req: { skill: 'mining' as const, level: p.level },
+    color: TIER_INFO[p.tier].color,
+    icon: 'pickaxe' as const,
+    desc: `Mines ${Math.round((p.speed - 1) * 100)}% faster. Used automatically from your bag or bank.`,
+  }));
+}
+
+export const ITEM_LIST: ItemDef[] = [...BASE_ITEMS, ...gearItems(), ...pickaxeItems()];
 export const ITEMS: Record<string, ItemDef> = Object.fromEntries(ITEM_LIST.map((i) => [i.id, i]));
 
 export function getItem(id: string): ItemDef {

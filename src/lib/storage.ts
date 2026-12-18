@@ -149,7 +149,7 @@ export function saveSession(s: Session | null) {
 // ----------------------------------------------------------- export / import
 
 export function exportSave(player: Player): string {
-  return JSON.stringify({ game: 'oakvale-rpg', version: 1, exportedAt: new Date().toISOString(), player }, null, 2);
+  return JSON.stringify({ game: 'oakvale-rpg', version: 2, exportedAt: new Date().toISOString(), player }, null, 2);
 }
 
 export function importSave(text: string): Player {

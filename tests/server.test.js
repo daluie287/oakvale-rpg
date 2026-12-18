@@ -632,3 +632,173 @@ describe('auth hardening', () => {
     }
   });
 });
+
+describe('v2: starter gold, Mining & save migration (backend)', () => {
+  const v1Save = (name) => ({
+    version: 1,
+    name,
+    xp: { attack: xpForLevel(20), strength: xpForLevel(20), defence: xpForLevel(20), hitpoints: xpForLevel(20), woodcutting: 0, fishing: 0, cooking: 0 },
+    hp: 20,
+    gp: 4321,
+    inventory: [],
+    bank: {},
+    equipment: {},
+    stats: { kills: {}, deaths: 0, pqClears: 0, itemsCooked: 0, logsCut: 0, fishCaught: 0 },
+  });
+
+  it('new accounts get a 500 GP starter save that round-trips through the server', async () => {
+    const t = await register('StarterGp');
+    expect((await api('GET', '/api/save', undefined, t)).json.save).toBeNull();
+    const fresh = newPlayer('StarterGp');
+    expect(fresh.gp).toBe(500);
+    expect((await api('PUT', '/api/save', { save: fresh }, t)).status).toBe(200);
+    const got = await api('GET', '/api/save', undefined, t);
+    expect(got.json.save.gp).toBe(500);
+    expect(got.json.save.xp.mining).toBe(0);
+  });
+
+  it('migrates a v1 save on PUT and counts Mining in the leaderboard Total Level', async () => {
+    const t = await register('VetMiner');
+    expect((await api('PUT', '/api/save', { save: v1Save('VetMiner') }, t)).status).toBe(200);
+    const got = await api('GET', '/api/save', undefined, t);
+    expect(got.json.save.xp.mining).toBe(0);
+    expect(got.json.save.version).toBe(2);
+    expect(got.json.save.gp).toBe(4321);
+    const lb = await api('GET', '/api/leaderboard?limit=100');
+    const row = lb.json.entries.find((e) => e.username === 'VetMiner');
+    // 4 combat skills at 20 + 4 non-combat skills (incl. Mining) at 1
+    expect(row.totalLevel).toBe(84);
+
+    const mined = { ...got.json.save, xp: { ...got.json.save.xp, mining: xpForLevel(50) } };
+    expect((await api('PUT', '/api/save', { save: mined }, t)).status).toBe(200);
+    const lb2 = await api('GET', '/api/leaderboard?limit=100');
+    expect(lb2.json.entries.find((e) => e.username === 'VetMiner').totalLevel).toBe(84 + 49);
+  });
+
+  it('migrateSaves rewrites stored v1 rows once (idempotent) and fixes leaderboard columns', async () => {
+    const { openDb } = await import('../server/db.js');
+    const { migrateSaves } = await import('../server/app.js');
+    const db = openDb(':memory:');
+    db.prepare('INSERT INTO users (username_key, display, salt, hash, created_at) VALUES (?, ?, ?, ?, ?)').run('old', 'Old', 's', 'h', 1);
+    db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)').run(
+      'old', JSON.stringify(v1Save('Old')), 5, 0, 83, 0,
+    );
+    db.prepare('INSERT INTO saves (username_key, data, updated_at) VALUES (?, ?, ?)').run('junk', '{not json', 6);
+    expect(migrateSaves(db, QUIET)).toBe(1);
+    const row = db.prepare('SELECT data, updated_at, total_level, combat_level FROM saves WHERE username_key = ?').get('old');
+    const data = JSON.parse(row.data);
+    expect(data.xp.mining).toBe(0);
+    expect(data.gp).toBe(4321);
+    expect(row.total_level).toBe(84);
+    expect(row.combat_level).toBeGreaterThan(3);
+    expect(row.updated_at).toBe(5);
+    expect(migrateSaves(db, QUIET)).toBe(0);
+    // unparseable rows are left alone, never crash the server
+    expect(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('junk').data).toBe('{not json');
+    db.close();
+  });
+
+  it('migrateSaves is versioned with PRAGMA user_version and runs only once per database', async () => {
+    const { openDb } = await import('../server/db.js');
+    const { migrateSaves, SAVE_SCHEMA_VERSION } = await import('../server/app.js');
+    const db = openDb(':memory:');
+    const version = () => db.prepare('PRAGMA user_version').get().user_version;
+    expect(version()).toBe(0);
+    const insert = db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('a', JSON.stringify(v1Save('A')), 1, 0, 83, 0);
+    expect(migrateSaves(db, QUIET)).toBe(1);
+    expect(SAVE_SCHEMA_VERSION).toBe(2);
+    expect(version()).toBe(2);
+    // A later restart does not scan the table at all: a stale row written behind its back stays untouched.
+    insert.run('b', JSON.stringify(v1Save('B')), 2, 0, 83, 0);
+    const prepared = [];
+    const orig = db.prepare.bind(db);
+    db.prepare = (sql) => (prepared.push(sql), orig(sql));
+    expect(migrateSaves(db, QUIET)).toBe(0);
+    db.prepare = orig;
+    expect(prepared.some((sql) => /FROM saves/i.test(sql))).toBe(false);
+    expect(JSON.parse(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('b').data).xp.mining).toBeUndefined();
+    db.close();
+  });
+
+  it('migrateSaves walks the table in bounded batches, one transaction per batch', async () => {
+    const { openDb } = await import('../server/db.js');
+    const { migrateSaves } = await import('../server/app.js');
+    const db = openDb(':memory:');
+    const insert = db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)');
+    for (let i = 0; i < 7; i++) insert.run(`u${i}`, JSON.stringify(v1Save(`U${i}`)), i, 0, 83, 0);
+    insert.run('u3x', '{broken', 99, 0, 0, 0);
+    const execs = [];
+    const pageSizes = [];
+    const origExec = db.exec.bind(db);
+    const origPrepare = db.prepare.bind(db);
+    db.exec = (sql) => (execs.push(sql), origExec(sql));
+    db.prepare = (sql) => {
+      const stmt = origPrepare(sql);
+      if (!/LIMIT \?/.test(sql)) return stmt;
+      return { all: (...args) => { const rows = stmt.all(...args); pageSizes.push(rows.length); return rows; } };
+    };
+    expect(migrateSaves(db, QUIET, { batchSize: 3 })).toBe(7);
+    db.exec = origExec;
+    db.prepare = origPrepare;
+    expect(Math.max(...pageSizes)).toBeLessThanOrEqual(3);
+    expect(pageSizes.reduce((a, b) => a + b, 0)).toBe(8); // every row visited exactly once
+    expect(execs.filter((s) => s === 'BEGIN IMMEDIATE').length).toBe(3);
+    expect(execs.filter((s) => s === 'COMMIT').length).toBe(3);
+    for (let i = 0; i < 7; i++) {
+      const row = db.prepare('SELECT data, total_level FROM saves WHERE username_key = ?').get(`u${i}`);
+      expect(JSON.parse(row.data).xp.mining).toBe(0);
+      expect(row.total_level).toBe(84);
+    }
+    expect(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('u3x').data).toBe('{broken');
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(2);
+    db.close();
+  });
+
+  it('a failed batch rolls back and leaves the version unset so the next start retries', async () => {
+    const { openDb } = await import('../server/db.js');
+    const { migrateSaves } = await import('../server/app.js');
+    const db = openDb(':memory:');
+    const insert = db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)');
+    for (let i = 0; i < 4; i++) insert.run(`r${i}`, JSON.stringify(v1Save(`R${i}`)), i, 0, 83, 0);
+    const origPrepare = db.prepare.bind(db);
+    let updates = 0;
+    db.prepare = (sql) => {
+      const stmt = origPrepare(sql);
+      if (!/^UPDATE saves/.test(sql)) return stmt;
+      return { run: (...args) => { if (++updates === 2) throw new Error('disk full'); return stmt.run(...args); } };
+    };
+    expect(() => migrateSaves(db, QUIET, { batchSize: 10 })).toThrow('disk full');
+    db.prepare = origPrepare;
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(0);
+    expect(JSON.parse(db.prepare('SELECT data FROM saves WHERE username_key = ?').get('r0').data).xp.mining).toBeUndefined(); // rolled back
+    expect(migrateSaves(db, QUIET)).toBe(4);
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(2);
+    db.close();
+  });
+
+  it('createServer migrates an existing database at startup', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { openDb } = await import('../server/db.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oakvale-v2-'));
+    const dbPath = path.join(dir, 'game.db');
+    const db = openDb(dbPath);
+    db.prepare('INSERT INTO users (username_key, display, salt, hash, created_at) VALUES (?, ?, ?, ?, ?)').run('legacy', 'Legacy', 's', 'h', 1);
+    db.prepare('INSERT INTO saves (username_key, data, updated_at, total_xp, total_level, combat_level) VALUES (?, ?, ?, ?, ?, ?)').run(
+      'legacy', JSON.stringify(v1Save('Legacy')), 5, 1, 83, 1,
+    );
+    db.close();
+    const s = createServer({ dbPath, secret: 'x', logger: QUIET });
+    try {
+      await new Promise((r) => s.server.listen(0, '127.0.0.1', r));
+      const res = await fetch(`http://127.0.0.1:${s.server.address().port}/api/leaderboard`);
+      const json = await res.json();
+      expect(json.entries.find((e) => e.username === 'Legacy').totalLevel).toBe(84);
+    } finally {
+      await s.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

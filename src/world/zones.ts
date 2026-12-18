@@ -1,73 +1,144 @@
-/** Procedural zone environments. Each returns a group plus lighting/fog settings. */
+/**
+ * Procedural zone environments: textured terrain with a carved river channel, sky dome,
+ * per-zone fog/lighting, props, and the interactive resource nodes (trees / ore / fishing).
+ */
 import * as THREE from 'three';
-import { basic, box, circle, cone, cyl, flame, ico, mat, mesh, rock, torch, tree } from './builders.ts';
+import { basic, box, cone, cyl, lmat, mat, mesh, sphere, torch } from './builders.ts';
+import { CRYPT_PILLARS, CRYPT_WALLS, FARM_FENCE, WOODS_BARRICADES, navFor, resourcesFor, type SceneZone } from './navigation.ts';
+import {
+  animateNode, bridge, buildNode, campfire, caster, instanced, type InstanceSpec, cottage, deadTree, fenceLine, goblinHut, layeredTree, mossyPillar, pathStrip, pineTree, prng,
+  riverBand, skyDome, type NodeVisual, type SkyColors,
+} from './props.ts';
+import { glowTexture, groundTexture, pathTexture, stoneTexture, waterTexture, type GroundPalette } from './textures.ts';
 
-export type SceneZone = 'farm' | 'woods' | 'crypt' | 'peak' | 'vault';
+export type { SceneZone } from './navigation.ts';
+export { animateNode };
 
 export interface ZoneEnv {
   group: THREE.Group;
-  sky: string;
-  fog: [string, number, number];
+  sky: SkyColors;
+  fog: { color: string; density: number };
   hemi: [string, string, number];
   sun: [string, number];
   /** Point lights that should flicker. */
   flickers: { light: THREE.PointLight; base: number }[];
-  /** Objects that slowly spin (windmill blades) */
+  /** Objects that slowly spin (windmill blades). */
   spinners: THREE.Object3D[];
-  /** Owned geometries to dispose when the zone is swapped. */
+  /** Textures whose offset scrolls every frame (water ripples, lava). */
+  scrollers: { tex: THREE.Texture; speed: [number, number] }[];
+  /** Interactive resource nodes. */
+  nodes: NodeVisual[];
+  /** Backdrop trees whose canopies sway in the breeze. */
+  swayers: THREE.Object3D[];
+  /** Terrain mesh, raycast for tap-to-walk. */
+  ground: THREE.Mesh;
+  /** Owned geometries / materials to dispose when the zone is swapped. */
   owned: THREE.BufferGeometry[];
   ownedMats: THREE.Material[];
 }
 
-/** Seeded random for deterministic prop placement. */
-function prng(seed: number) {
-  let s = seed;
-  return () => {
-    s = (s * 16807) % 2147483647;
-    return (s - 1) / 2147483646;
+const GROUND_SIZE = 72;
+const GROUND_SEGS = 144;
+
+function newEnv(): ZoneEnv {
+  return {
+    group: new THREE.Group(),
+    sky: { zenith: '#3a7ac8', horizon: '#b8d8e8', ground: '#4a6a3a' },
+    fog: { color: '#b8d8e8', density: 0.02 },
+    hemi: ['#fff', '#444', 1.5],
+    sun: ['#fff', 2],
+    flickers: [],
+    spinners: [],
+    scrollers: [],
+    nodes: [],
+    swayers: [],
+    ground: new THREE.Mesh(),
+    owned: [],
+    ownedMats: [],
   };
 }
 
-function ground(colors: string[], seed: number, size = 40, bump = 0.25, flatRadius = 7): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; m: THREE.Material } {
-  const geo = new THREE.PlaneGeometry(size, size, 28, 28).toNonIndexed();
+/**
+ * Textured terrain: flat inside the play area, rolling hills beyond it, a channel carved
+ * under the river band, and subtle per-vertex tint variation (sandy near the banks).
+ */
+function addGround(env: ZoneEnv, zone: SceneZone, pal: GroundPalette, seed: number, hills = 1.4, bankTint = '#d8c8a0') {
+  const geo = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE, GROUND_SEGS, GROUND_SEGS);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
+  const nav = navFor(zone);
   const rand = prng(seed);
-  const heights = new Map<string, number>();
-  const shades = new Map<string, THREE.Color>();
-  const cols = colors.map((c) => new THREE.Color(c));
-  const colorArr = new Float32Array(pos.count * 3);
+  const colors = new Float32Array(pos.count * 3);
+  const sand = new THREE.Color(bankTint);
+  const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    const key = `${x.toFixed(2)},${z.toFixed(2)}`;
-    if (!heights.has(key)) {
-      const d = Math.hypot(x, z);
-      const amp = d < flatRadius ? 0.02 : bump * Math.min(1, (d - flatRadius) / 6) * 3;
-      heights.set(key, (rand() - 0.3) * amp);
+    // distance outside the play rectangle
+    const ox = Math.max(0, Math.abs(x) - 14.5);
+    const oz = Math.max(0, Math.abs(z) - 12.5);
+    const out = Math.hypot(ox, oz);
+    let y = out > 0 ? Math.min(1, out / 8) * hills * (0.6 + 0.4 * Math.sin(x * 0.35 + seed) * Math.cos(z * 0.3)) + (rand() - 0.5) * 0.25 * Math.min(1, out / 3) : 0;
+    const w = nav.water;
+    let bank = 0;
+    if (w) {
+      if (z > w.z0 + 0.2 && z < w.z1 - 0.2) y = -0.5;
+      const d = Math.min(Math.abs(z - w.z0), Math.abs(z - w.z1));
+      bank = z > w.z0 - 1.2 && z < w.z1 + 1.2 ? Math.max(0, 1 - d / 1.4) : 0;
     }
-    pos.setY(i, heights.get(key)!);
+    pos.setY(i, y);
+    const k = 0.86 + rand() * 0.16;
+    c.setRGB(k, k, k).lerp(sand, bank * 0.6);
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
   }
-  // colour per triangle (flat facets)
-  for (let i = 0; i < pos.count; i += 3) {
-    const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
-    const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-    const key = `${Math.round(cx)},${Math.round(cz)}`;
-    let c = shades.get(key);
-    if (!c) {
-      c = cols[Math.floor(rand() * cols.length)].clone().multiplyScalar(0.9 + rand() * 0.2);
-      shades.set(key, c);
-    }
-    for (let k = 0; k < 3; k++) colorArr.set([c.r, c.g, c.b], (i + k) * 3);
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(colorArr, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-  return { mesh: new THREE.Mesh(geo, m), geo, m };
+  const m = new THREE.MeshLambertMaterial({ map: groundTexture(zone, pal, seed), vertexColors: true });
+  const ground = new THREE.Mesh(geo, m);
+  ground.receiveShadow = true;
+  ground.userData.ground = true;
+  env.group.add(ground);
+  env.ground = ground;
+  env.owned.push(geo);
+  env.ownedMats.push(m);
 }
 
-function pointLight(env: ZoneEnv, color: string, intensity: number, x: number, y: number, z: number, flicker = true) {
-  const l = new THREE.PointLight(color, intensity, 9, 1.2);
+function addRiver(env: ZoneEnv, zone: SceneZone) {
+  const nav = navFor(zone);
+  if (!nav.water) return;
+  const r = riverBand(nav.water.kind, nav.water.z0, nav.water.z1, GROUND_SIZE);
+  env.group.add(r.group);
+  env.owned.push(...r.owned);
+  env.ownedMats.push(...r.ownedMats);
+  env.scrollers.push({ tex: r.scroll, speed: nav.water.kind === 'lava' ? [0.025, 0.004] : [0.06, 0.012] });
+  if (nav.bridge) {
+    const b = nav.bridge;
+    const br = bridge(b.kind, b.x0, b.x1, b.z0, b.z1);
+    env.group.add(br);
+  }
+  if (nav.water.kind === 'lava') {
+    const glow = new THREE.PointLight('#ff6a20', 7, 12, 1.2);
+    glow.position.set(-6, 1.2, (nav.water.z0 + nav.water.z1) / 2);
+    const glow2 = glow.clone();
+    glow2.position.x = 8;
+    env.group.add(glow, glow2);
+    env.flickers.push({ light: glow, base: 7 }, { light: glow2, base: 7 });
+  }
+}
+
+function addNodes(env: ZoneEnv, zone: SceneZone) {
+  resourcesFor(zone).forEach((r, i) => {
+    const { visual, ownedMats } = buildNode(r, i + 1);
+    env.group.add(visual.root);
+    env.nodes.push(visual);
+    env.ownedMats.push(...ownedMats);
+  });
+}
+
+function pointLight(env: ZoneEnv, color: string, intensity: number, x: number, y: number, z: number, flicker = true, dist = 9) {
+  const l = new THREE.PointLight(color, intensity, dist, 1.2);
   l.position.set(x, y, z);
   env.group.add(l);
   if (flicker) env.flickers.push({ light: l, base: intensity });
@@ -82,328 +153,427 @@ function place(g: THREE.Group, o: THREE.Object3D, x: number, z: number, ry = 0) 
   return o;
 }
 
-/** Ring of props around the play area, leaving the centre clear. */
-function scatter(env: ZoneEnv, seed: number, count: number, minR: number, maxR: number, make: (r: () => number) => THREE.Object3D) {
+/** Props scattered in a ring band outside the play area (backdrop). */
+function scatterOutside(env: ZoneEnv, seed: number, count: number, make: (r: () => number) => THREE.Object3D, inner = 15.5, outer = 26) {
   const r = prng(seed);
   for (let i = 0; i < count; i++) {
     const a = r() * Math.PI * 2;
-    const d = minR + r() * (maxR - minR);
-    place(env.group, make(r), Math.cos(a) * d, Math.sin(a) * d, r() * Math.PI * 2);
+    // ellipse-ish band hugging the 28 x 24 rectangle
+    const d = inner + r() * (outer - inner);
+    const x = Math.cos(a) * d * 1.05;
+    const z = Math.sin(a) * d * 0.92;
+    if (Math.abs(x) < 14.6 && Math.abs(z) < 12.6) continue;
+    place(env.group, make(r), x, z, r() * Math.PI * 2);
   }
 }
 
-function newEnv(): ZoneEnv {
-  return {
-    group: new THREE.Group(),
-    sky: '#000',
-    fog: ['#000', 10, 40],
-    hemi: ['#fff', '#444', 1.5],
-    sun: ['#fff', 2],
-    flickers: [],
-    spinners: [],
-    owned: [],
-    ownedMats: [],
-  };
+/** Positions for small decor inside the play area, kept off the river and away from the centre. */
+function scatterPoints(seed: number, count: number, zone: SceneZone): [number, number, () => number][] {
+  const r = prng(seed);
+  const nav = navFor(zone);
+  const out: [number, number, () => number][] = [];
+  for (let i = 0; i < count; i++) {
+    const x = (r() - 0.5) * 27;
+    const z = (r() - 0.5) * 23;
+    if (Math.hypot(x, z - 0.5) < 4.5) continue;
+    if (nav.water && z > nav.water.z0 - 0.6 && z < nav.water.z1 + 0.6) continue;
+    out.push([x, z, r]);
+  }
+  return out;
 }
 
-function addGround(env: ZoneEnv, colors: string[], seed: number, bump?: number) {
-  const g = ground(colors, seed, 44, bump);
-  env.group.add(g.mesh);
-  env.owned.push(g.geo);
-  env.ownedMats.push(g.m);
+/** Small decor inside the play area, kept off the river and away from the centre. */
+function scatterInside(env: ZoneEnv, seed: number, count: number, make: (r: () => number) => THREE.Object3D, zone: SceneZone) {
+  for (const [x, z, r] of scatterPoints(seed, count, zone)) place(env.group, make(r), x, z, r() * Math.PI * 2);
+}
+
+function swayTree(env: ZoneEnv, style: string, scale: number, seed: number) {
+  const t = layeredTree(style, scale, seed);
+  env.swayers.push(t.canopy);
+  return t.root;
 }
 
 // ------------------------------------------------------------------ zones
 
 function farm(): ZoneEnv {
   const env = newEnv();
-  Object.assign(env, { sky: '#8ec5e8', fog: ['#b8d8e8', 18, 42], hemi: ['#dff0ff', '#4a6a2a', 1.7], sun: ['#fff2d8', 2.4] });
-  addGround(env, ['#5a9a3a', '#4f8f34', '#66a842', '#5c9438'], 11);
+  Object.assign(env, {
+    sky: { zenith: '#3f86d8', horizon: '#cfe6f2', ground: '#6a8a4a' },
+    fog: { color: '#cfe6f2', density: 0.014 },
+    hemi: ['#e8f4ff', '#5a7a3a', 1.35],
+    sun: ['#fff0d0', 2.6],
+  });
+  addGround(env, 'farm', { base: '#5f9a3e', dark: '#4a8232', light: '#8cc25a', patch: '#8a6a42', blades: true }, 11, 1.6);
+  addRiver(env, 'farm');
   const g = env.group;
-  // dirt path
-  for (let i = 0; i < 9; i++) g.add(mesh(box(1.6, 0.04, 1.3), mat(i % 2 ? '#9a7a4a' : '#8e6e40'), -0.4 + Math.sin(i * 0.7) * 0.4, 0.02, 9 - i * 1.25));
-  // fences (rails + posts) on three sides
-  const wood = mat('#7a5a32');
-  const fenceLine = (x0: number, z0: number, x1: number, z1: number) => {
-    const n = Math.round(Math.hypot(x1 - x0, z1 - z0) / 1.2);
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
-      g.add(mesh(box(0.12, 0.8, 0.12), wood, x0 + (x1 - x0) * t, 0.4, z0 + (z1 - z0) * t));
-    }
-    const len = Math.hypot(x1 - x0, z1 - z0);
-    const ang = Math.atan2(x1 - x0, z1 - z0);
-    for (const y of [0.35, 0.62]) {
-      const rail = mesh(box(0.06, 0.08, len), wood, (x0 + x1) / 2, y, (z0 + z1) / 2);
-      rail.rotation.y = ang;
-      g.add(rail);
-    }
-  };
-  fenceLine(-7, -6, 7, -6);
-  fenceLine(-7, -6, -7, 5);
-  fenceLine(7, -6, 7, 5);
-  // cottage
-  const cottage = new THREE.Group();
-  cottage.add(mesh(box(3, 1.8, 2.4), mat('#d8cbb0'), 0, 0.9, 0));
-  for (const x of [-1.45, 1.45]) cottage.add(mesh(box(0.14, 1.8, 2.45), mat('#5a3a22'), x, 0.9, 0));
-  cottage.add(mesh(box(3.1, 0.14, 2.5), mat('#5a3a22'), 0, 1.8, 0));
-  const roof = mesh(cone(2.25, 1.4, 4), mat('#8a3a2a'), 0, 2.5, 0);
-  roof.rotation.y = Math.PI / 4;
-  roof.scale.set(1, 1, 0.8);
-  cottage.add(roof);
-  cottage.add(mesh(box(0.6, 1.0, 0.06), mat('#4a2a18'), 0, 0.5, 1.21));
-  cottage.add(mesh(box(0.5, 0.4, 0.06), mat('#f2d880', '#a08020', 0.5), 0.9, 1.1, 1.21));
-  cottage.add(mesh(box(0.4, 0.8, 0.4), mat('#7a7068'), 0.9, 2.8, -0.4));
-  place(g, cottage, -9.5, -9, 0.5);
-  // windmill
+  // dirt paths: home → bridge, and along the fields
+  const dirt = pathTexture('dirt', '#a88a5a');
+  for (const [x0, z0, x1, z1, w] of [[0, 9, 0.6, 2.5, 1.5], [0.6, 2.5, 3, -5.6, 1.6], [3, -9, 5, -12, 1.4], [-10, 5, 0.6, 2.5, 1.2]] as const) {
+    const s = pathStrip(x0, z0, x1, z1, w, dirt);
+    g.add(s.mesh);
+    env.owned.push(s.geo);
+  }
+  // fences around the pasture edges (decor; never inside walk routes)
+  g.add(fenceLine(-13.6, 11.6, 13.6, 11.6));
+  g.add(fenceLine(-13.6, 11.6, -13.6, -4));
+  g.add(fenceLine(13.6, 11.6, 13.6, -4));
+  g.add(fenceLine(...FARM_FENCE)); // solid: has a nav collision footprint
+  // cottage (matches the nav blocker) + glowing window light
+  const nav = navFor('farm');
+  const home = nav.buildings[0];
+  place(g, cottage(), home.x, home.z, 0.35);
+  pointLight(env, '#ffc060', 2.5, home.x + 0.7, 1.2, home.z + 1.4, false, 5);
+  // campfire
+  place(g, campfire(0.8), -4.2, 6.2);
+  pointLight(env, '#ff9a40', 5, -4.2, 1.1, 6.2);
+  // windmill backdrop
   const mill = new THREE.Group();
-  mill.add(mesh(cyl(0.8, 1.2, 4, 8), mat('#cfc2a8'), 0, 2, 0));
-  mill.add(mesh(cone(1.0, 1.2, 8), mat('#6a3a2a'), 0, 4.6, 0));
+  mill.add(mesh(cyl(0.9, 1.3, 4.4, 10), lmat('#e0d4bc', stoneTexture(false)), 0, 2.2, 0));
+  mill.add(mesh(cone(1.15, 1.4, 10), lmat('#8a3a2a', pathTexture('cobble', '#8a3a2a')), 0, 5.1, 0));
   const blades = new THREE.Group();
-  blades.position.set(0, 3.6, 1.0);
+  blades.position.set(0, 3.9, 1.15);
   for (let i = 0; i < 4; i++) {
     const b = new THREE.Group();
     b.rotation.z = (i * Math.PI) / 2;
-    b.add(mesh(box(0.1, 2.4, 0.04), mat('#5a3a22'), 0, 1.2, 0));
-    b.add(mesh(box(0.5, 1.8, 0.02), mat('#e8dcc8'), 0.3, 1.4, 0));
+    b.add(mesh(box(0.1, 2.6, 0.05), mat('#5a3a22'), 0, 1.3, 0));
+    b.add(mesh(box(0.55, 1.9, 0.02), mat('#efe4d0'), 0.32, 1.5, 0));
     blades.add(b);
   }
-  blades.add(mesh(box(0.25, 0.25, 0.3), mat('#3a2a1a')));
+  blades.add(mesh(sphere(0.18, 8, 6), mat('#3a2a1a')));
   mill.add(blades);
   env.spinners.push(blades);
-  place(g, mill, 10, -11, -0.6);
-  // pond
-  g.add(mesh(circle(2.4, 12), mat('#3a7ab8', '#1a4a7a', 0.25), 9, 0.04, 5));
-  g.add(mesh(circle(2.7, 12), mat('#8a7a5a'), 9, 0.025, 5));
-  for (let i = 0; i < 5; i++) {
-    const a = i * 1.3;
-    g.add(mesh(cyl(0.03, 0.03, 0.7, 4), mat('#4a6a2a'), 9 + Math.cos(a) * 2.6, 0.35, 5 + Math.sin(a) * 2.6));
+  place(g, mill, 16.5, -15, -0.6);
+  // hay bales
+  for (const [x, z] of [[-11, 7], [-11.6, 8.3], [11.4, 7.2]] as const) {
+    place(g, mesh(cyl(0.5, 0.5, 0.85, 12), lmat('#d8b860', pathTexture('dirt', '#d8b860')), 0, 0.5, 0).rotateZ(Math.PI / 2), x, z, x);
   }
-  // hay bales & trees
-  place(g, mesh(cyl(0.5, 0.5, 0.8, 8), mat('#d8b860'), 0, 0.5, 0).rotateZ(Math.PI / 2), -5, 3);
-  place(g, mesh(cyl(0.5, 0.5, 0.8, 8), mat('#d8b860'), 0, 0.5, 0).rotateZ(Math.PI / 2), -5.2, 4.3);
-  scatter(env, 7, 16, 12, 19, (r) => tree(r() > 0.3 ? 'oak' : 'pine', 0.9 + r() * 0.5));
-  scatter(env, 9, 10, 8, 14, (r) => rock('#8a8478', 0.5 + r() * 0.5));
-  // flowers
-  scatter(env, 13, 24, 4, 11, (r) => mesh(ico(0.08), mat(['#f0e050', '#e05050', '#f0f0f0', '#c060e0'][Math.floor(r() * 4)]), 0, 0.1, 0));
+  // backdrop trees + flowers
+  scatterOutside(env, 7, 46, (r) => (r() > 0.35 ? swayTree(env, r() > 0.5 ? 'tree' : 'oak', 1.1 + r() * 0.6, Math.floor(r() * 99)) : pineTree(1 + r() * 0.5)));
+  // wildflowers: one instanced draw call with per-instance colours
+  const flowers = scatterPoints(13, 46, 'farm').map(([x, z, r]) => ({ x, y: 0.1, z, color: ['#f0e050', '#e05050', '#f8f8f8', '#c060e0'][Math.floor(r() * 4)] }));
+  g.add(instanced(sphere(0.07, 6, 4), mat('#ffffff'), flowers));
+  addNodes(env, 'farm');
   return env;
 }
+
 
 function woods(): ZoneEnv {
   const env = newEnv();
-  Object.assign(env, { sky: '#1e2a22', fog: ['#1e2a22', 9, 26], hemi: ['#8aa890', '#1a2a14', 1.0], sun: ['#c8d8b0', 1.1] });
-  addGround(env, ['#2f4a24', '#344f26', '#29421f', '#3a5428'], 21, 0.35);
+  Object.assign(env, {
+    sky: { zenith: '#141c3a', horizon: '#c87a5a', ground: '#1a2a18' },
+    fog: { color: '#3a3a40', density: 0.03 },
+    hemi: ['#a0b0c8', '#1a2a14', 1.0],
+    sun: ['#ffb888', 1.5],
+  });
+  addGround(env, 'woods', { base: '#3a5a2a', dark: '#2a4220', light: '#5a7a3a', patch: '#5a4a30', blades: true }, 21, 2.2, '#8a7a5a');
+  addRiver(env, 'woods');
   const g = env.group;
-  scatter(env, 3, 34, 7.5, 20, (r) => tree(r() > 0.25 ? 'pine' : 'oak', 1 + r() * 0.7));
-  scatter(env, 5, 12, 5, 12, (r) => rock('#4a4a42', 0.4 + r() * 0.6));
-  scatter(env, 6, 20, 4, 10, (r) => mesh(ico(0.25 + r() * 0.2), mat('#2a5a2a'), 0, 0.15, 0)); // bushes
+  scatterOutside(env, 3, 70, (r) => (r() > 0.3 ? pineTree(1.1 + r() * 0.8) : swayTree(env, 'oak', 1.1 + r() * 0.5, Math.floor(r() * 99))), 14.8, 25);
+  // undergrowth tufts: one instanced draw call
+  const tufts = scatterPoints(6, 22, 'woods').map(([x, z, r]) => ({ x, y: 0.2, z, s: (0.3 + r() * 0.2) / 0.4 }));
+  g.add(instanced(sphere(0.4, 8, 6), lmat('#2f5a2a', undefined), tufts));
   // campfires
-  const camp = (x: number, z: number) => {
-    const c = new THREE.Group();
-    for (let i = 0; i < 4; i++) {
-      const log = mesh(cyl(0.07, 0.07, 0.8, 5), mat('#4a3020'), 0, 0.08, 0);
-      log.rotation.set(Math.PI / 2, 0, (i * Math.PI) / 4);
-      log.rotateX(0);
-      c.add(log);
-    }
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2;
-      c.add(mesh(dodecaStone(), mat('#5a5a52'), Math.cos(a) * 0.55, 0.08, Math.sin(a) * 0.55));
-    }
-    const f = flame('#ff8a20', 1.6);
-    f.position.y = 0.05;
-    c.add(f);
-    place(g, c, x, z);
-    pointLight(env, '#ff9a40', 6, x, 1.2, z);
-  };
-  camp(-4.5, -3);
-  camp(5, 2.5);
-  // barricades
+  for (const [x, z] of [[-5, 3.6], [5.4, -4.4]] as const) {
+    place(g, campfire(1), x, z);
+    pointLight(env, '#ff9a40', 7, x, 1.2, z);
+  }
+  // goblin huts on the nav blockers
+  for (const b of navFor('woods').buildings) place(g, goblinHut(), b.x, b.z, b.x > 0 ? -1.2 : 1.2);
+  // spiked barricades
   const barricade = () => {
     const b = new THREE.Group();
+    const wood = lmat('#6a4a2a', pathTexture('dirt', '#6a4a2a'));
     for (const s of [-1, 1]) {
-      const p = mesh(cyl(0.08, 0.08, 1.8, 5), mat('#5a3a22'), 0, 0.6, 0);
+      const p = mesh(cyl(0.08, 0.08, 1.8, 6), wood, 0, 0.6, 0);
       p.rotation.z = s * 0.7;
       b.add(p);
     }
-    b.add(mesh(cyl(0.07, 0.07, 2.2, 5), mat('#6a4a2a'), 0, 0.6, 0).rotateZ(Math.PI / 2));
-    for (const x of [-0.9, 0.9]) b.add(mesh(cone(0.08, 0.4, 4), mat('#6a4a2a'), x, 1.1, 0));
+    b.add(mesh(cyl(0.07, 0.07, 2.2, 6), wood, 0, 0.6, 0).rotateZ(Math.PI / 2));
+    for (const x of [-0.9, 0.9]) b.add(mesh(cone(0.08, 0.4, 5), wood, x, 1.1, 0));
     return b;
   };
-  place(g, barricade(), -2, -7, 0.2);
-  place(g, barricade(), 2.6, -7.3, -0.2);
-  place(g, barricade(), 7, -3, 1.2);
-  // goblin tent
-  const tent = mesh(cone(1.4, 1.8, 4), mat('#6a5a3a'), 0, 0.9, 0);
-  place(g, tent, -8, -6, 0.6);
+  // spiked barricades (solid: nav collision footprints in navigation.ts)
+  for (const b of WOODS_BARRICADES) place(g, barricade(), b.x, b.z, b.ry);
+  addNodes(env, 'woods');
   return env;
 }
 
-let _stone: THREE.BufferGeometry | null = null;
-function dodecaStone() {
-  if (!_stone) _stone = new THREE.DodecahedronGeometry(0.12, 0);
-  return _stone;
-}
 
 function crypt(): ZoneEnv {
   const env = newEnv();
-  Object.assign(env, { sky: '#120e18', fog: ['#1a1424', 8, 24], hemi: ['#7a70a0', '#141018', 0.8], sun: ['#a8a0d0', 0.7] });
-  addGround(env, ['#3a3840', '#34323a', '#42404a', '#2e2c34'], 31, 0.15);
-  const g = env.group;
-  // floor tiles in the arena
-  for (let x = -4; x <= 4; x++)
-    for (let z = -4; z <= 4; z++) {
-      if (Math.hypot(x, z) > 5) continue;
-      g.add(mesh(box(0.96, 0.06, 0.96), mat((x + z) % 2 === 0 ? '#4a4852' : '#3e3c46'), x, 0.03, z));
-    }
-  // tombstones
-  scatter(env, 17, 18, 6, 13, (r) => {
-    const t = new THREE.Group();
-    const h = 0.6 + r() * 0.4;
-    t.add(mesh(box(0.55, h, 0.14), mat('#6a6872'), 0, h / 2, 0));
-    if (r() > 0.5) t.add(mesh(cyl(0.275, 0.275, 0.14, 8), mat('#6a6872'), 0, h, 0).rotateX(Math.PI / 2));
-    else t.add(mesh(box(0.14, 0.5, 0.15), mat('#5a5862'), 0, h + 0.1, 0), mesh(box(0.4, 0.12, 0.15), mat('#5a5862'), 0, h + 0.15, 0));
-    t.rotation.z = (r() - 0.5) * 0.25;
-    return t;
+  Object.assign(env, {
+    sky: { zenith: '#05060f', horizon: '#4a4a6a', ground: '#14121a' },
+    fog: { color: '#2e2c40', density: 0.04 },
+    hemi: ['#8a90c0', '#141018', 0.85],
+    sun: ['#b8c0ff', 1.0],
   });
-  // pillars
-  const pillar = () => {
-    const p = new THREE.Group();
-    p.add(mesh(box(0.8, 0.3, 0.8), mat('#4a4852'), 0, 0.15, 0));
-    p.add(mesh(cyl(0.3, 0.34, 3.2, 8), mat('#5a5862'), 0, 1.9, 0));
-    p.add(mesh(box(0.8, 0.3, 0.8), mat('#4a4852'), 0, 3.6, 0));
-    return p;
-  };
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + 0.3;
-    place(g, pillar(), Math.cos(a) * 6.5, Math.sin(a) * 6.5);
+  addGround(env, 'crypt', { base: '#4a4a46', dark: '#3a3a36', light: '#5e5e58', patch: '#3a4a30', blades: false }, 31, 1.0, '#5a5a5e');
+  addRiver(env, 'crypt');
+  const g = env.group;
+  // flagstone courtyard in the arena
+  const cobble = pathTexture('cobble', '#8a8890');
+  const yard = pathStrip(0, 6.5, 0, -5.2, 9, cobble);
+  g.add(yard.mesh);
+  env.owned.push(yard.geo);
+  // moon
+  const moon = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#dde4ff', fog: false, depthWrite: false }));
+  moon.scale.set(9, 9, 1);
+  moon.position.set(-24, 26, -50);
+  env.ownedMats.push(moon.material);
+  g.add(moon);
+  // mossy pillars & ruined walls along the edges
+  // (pillars have nav collision footprints; the walls stand just outside the walkable bounds)
+  for (const p of CRYPT_PILLARS) place(g, mossyPillar(3.2, p.broken), p.x, p.z);
+  const wallMat = lmat('#7a7880', stoneTexture(true));
+  for (const [x, z, len, ry] of CRYPT_WALLS) {
+    const w = new THREE.Group();
+    w.add(mesh(box(len, 1.3, 0.5), wallMat, 0, 0.65, 0));
+    w.add(mesh(box(len * 0.4, 0.5, 0.5), wallMat, -len * 0.2, 1.55, 0));
+    place(g, w, x, z, ry);
   }
-  // torches: purple & green
-  const torchSpots: [number, number, string][] = [[-5, -4, '#b060ff'], [5, -4, '#50ff90'], [-5.5, 3.5, '#50ff90'], [5.5, 3.5, '#b060ff']];
+  // mausoleum (matches nav blocker)
+  const b = navFor('crypt').buildings[0];
+  const mau = caster(new THREE.Group());
+  const st = lmat('#6a6872', stoneTexture(true));
+  mau.add(mesh(box(2, 1.8, 1.8), st, 0, 0.9, 0));
+  mau.add(mesh(cone(1.6, 0.9, 4), st, 0, 2.25, 0).rotateY(Math.PI / 4));
+  mau.add(mesh(box(0.7, 1.2, 0.05), basic('#05030a'), 0, 0.6, 0.91));
+  place(g, mau, b.x, b.z, -0.3);
+  // eerie torches
+  const torchSpots: [number, number, string][] = [[-5.5, 5.5, '#b060ff'], [5.5, 5.5, '#50ff90'], [-1.6, -5.6, '#50ff90'], [1.6, -5.6, '#b060ff']];
   for (const [x, z, c] of torchSpots) {
     place(g, torch(c), x, z);
-    pointLight(env, c, 4, x, 1.8, z);
+    pointLight(env, c, 5, x, 1.8, z);
   }
-  // crypt entrance
-  const ent = new THREE.Group();
-  ent.add(mesh(box(4, 2.6, 1.2), mat('#3a3842'), 0, 1.3, 0));
-  ent.add(mesh(box(1.4, 1.8, 0.1), basic('#05030a'), 0, 0.9, 0.61));
-  ent.add(mesh(cone(2.9, 1.1, 4), mat('#2e2c34'), 0, 3.15, 0).rotateY(Math.PI / 4));
-  place(g, ent, 0, -10);
-  scatter(env, 19, 8, 11, 18, (r) => tree('dead', 1 + r() * 0.5));
-  // low mist
-  for (let i = 0; i < 10; i++) {
+  // tombstones + dead trees
+  scatterInside(env, 17, 16, (r) => {
+    const t = new THREE.Group();
+    const h = 0.6 + r() * 0.4;
+    const ts = lmat('#7a7882', stoneTexture(r() > 0.5));
+    t.add(mesh(box(0.55, h, 0.14), ts, 0, h / 2, 0));
+    if (r() > 0.5) t.add(mesh(cyl(0.275, 0.275, 0.14, 10), ts, 0, h, 0).rotateX(Math.PI / 2));
+    else t.add(mesh(box(0.14, 0.5, 0.15), ts, 0, h + 0.1, 0), mesh(box(0.4, 0.12, 0.15), ts, 0, h + 0.15, 0));
+    t.rotation.z = (r() - 0.5) * 0.25;
+    return t;
+  }, 'crypt');
+  scatterOutside(env, 19, 30, (r) => deadTree(1.1 + r() * 0.6));
+  // low drifting mist
+  for (let i = 0; i < 14; i++) {
     const r = prng(40 + i);
-    g.add(mesh(circle(1.5 + r() * 2, 8), basic('#8070a0', 0.08), (r() - 0.5) * 18, 0.15 + i * 0.01, (r() - 0.5) * 18));
+    const m = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#8a80b0', transparent: true, opacity: 0.14, depthWrite: false }));
+    m.scale.set(5 + r() * 4, 1.4, 1);
+    m.position.set((r() - 0.5) * 26, 0.35, (r() - 0.5) * 22);
+    m.userData.mist = r() * 10;
+    env.ownedMats.push(m.material);
+    g.add(m);
   }
+  addNodes(env, 'crypt');
   return env;
 }
 
 function peak(): ZoneEnv {
   const env = newEnv();
-  Object.assign(env, { sky: '#2a0e08', fog: ['#3a140a', 10, 30], hemi: ['#ffb080', '#200a04', 0.9], sun: ['#ff9050', 1.6] });
-  addGround(env, ['#1e1a1c', '#252022', '#18151a', '#2a2426'], 41, 0.45);
-  const g = env.group;
-  // lava cracks
-  const lava = mat('#ff5a10', '#ff4a00', 1.2);
-  const rand = prng(5);
-  for (let i = 0; i < 14; i++) {
-    const c = mesh(box(0.12, 0.03, 1.5 + rand() * 2.5), lava, (rand() - 0.5) * 16, 0.03, (rand() - 0.5) * 16);
-    c.rotation.y = rand() * Math.PI;
-    g.add(c);
-  }
-  // lava pools
-  for (const [x, z, r] of [[-7, -5, 2], [8, -3, 1.6], [6, 7, 1.8], [-8, 6, 1.4]] as const) {
-    g.add(mesh(circle(r, 10), basic('#ff6a10'), x, 0.05, z));
-    g.add(mesh(circle(r * 0.6, 8), basic('#ffd040'), x, 0.06, z));
-    pointLight(env, '#ff6a20', 5, x, 1.2, z);
-  }
-  // basalt spires
-  scatter(env, 23, 22, 8, 19, (r) => {
-    const s = new THREE.Group();
-    const h = 2 + r() * 4;
-    s.add(mesh(cone(0.6 + r() * 0.6, h, 5), mat('#2a2426'), 0, h / 2, 0));
-    if (r() > 0.6) s.add(mesh(cone(0.4, h * 0.6, 5), mat('#352e30'), 0.6, h * 0.3, 0.2));
-    return s;
+  Object.assign(env, {
+    sky: { zenith: '#1a0604', horizon: '#c8401a', ground: '#200a04' },
+    fog: { color: '#5a2010', density: 0.03 },
+    hemi: ['#ffb080', '#200a04', 1.0],
+    sun: ['#ff9a5a', 2.0],
   });
-  scatter(env, 25, 12, 5, 10, (r) => rock('#2e2829', 0.5 + r() * 0.8));
-  // floating embers
+  addGround(env, 'peak', { base: '#2e2828', dark: '#1e1a1c', light: '#4a3e3a', patch: '#5a2a1a', blades: false }, 41, 3.2, '#3a3030');
+  addRiver(env, 'peak');
+  const g = env.group;
+  // glowing cracks in the ash
+  const lavaCrack = mat('#ff5a10', '#ff4a00', 1.4);
+  const rand = prng(5);
+  const cracks: InstanceSpec[] = [];
   for (let i = 0; i < 16; i++) {
-    const e = mesh(box(0.06, 0.06, 0.06), basic('#ffa040'), (rand() - 0.5) * 18, 0.5 + rand() * 4, (rand() - 0.5) * 18);
+    const x = (rand() - 0.5) * 26;
+    const z = (rand() - 0.5) * 22;
+    if (z > -9 && z < -5.6) continue;
+    const len = 1.2 + rand() * 2;
+    cracks.push({ x, y: 0.02, z, s: [1, 1, len], ry: rand() * Math.PI });
+  }
+  g.add(instanced(box(0.1, 0.03, 1), lavaCrack, cracks));
+  // volcanic crags & obsidian spikes
+  const basalt = lmat('#2e2628', stoneTexture(false));
+  scatterOutside(env, 23, 40, (r) => {
+    const s = new THREE.Group();
+    const h = 2.5 + r() * 5;
+    s.add(mesh(cone(0.8 + r() * 0.9, h, 7), basalt, 0, h / 2, 0));
+    if (r() > 0.5) s.add(mesh(cone(0.5, h * 0.6, 6), basalt, 0.7, h * 0.3, 0.2));
+    return s;
+  }, 15, 26);
+  const obsidian = new THREE.MeshStandardMaterial({ color: '#120c18', roughness: 0.15, metalness: 0.3 });
+  env.ownedMats.push(obsidian);
+  scatterInside(env, 25, 12, (r) => {
+    const s = new THREE.Group();
+    for (let k = 0; k < 3; k++) {
+      const sp = mesh(cone(0.18 + r() * 0.12, 0.8 + r() * 0.9, 5), obsidian, (r() - 0.5) * 0.5, 0.4, (r() - 0.5) * 0.5);
+      sp.rotation.set((r() - 0.5) * 0.5, 0, (r() - 0.5) * 0.5);
+      s.add(sp);
+    }
+    return s;
+  }, 'peak');
+  // hot-spring pools (nav blockers) where lobster / swordfish gather
+  const spring = waterTexture('#2a7a8a', '#5ac0c8', 'spring');
+  env.scrollers.push({ tex: spring, speed: [0.03, 0.02] });
+  for (const b of navFor('peak').buildings) {
+    const pool = new THREE.Group();
+    pool.add(mesh(cyl(b.r + 0.25, b.r + 0.35, 0.2, 18), lmat('#3a3234', stoneTexture(false)), 0, 0.02, 0));
+    pool.add(mesh(cyl(b.r, b.r, 0.05, 18), lmat('#ffffff', spring, { emissive: '#1a4a5a', emissiveIntensity: 0.6 }), 0, 0.11, 0));
+    place(g, pool, b.x, b.z);
+    for (let k = 0; k < 3; k++) {
+      const steam = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#e8e0e0', transparent: true, opacity: 0.18, depthWrite: false }));
+      steam.scale.set(1.4, 1.4, 1);
+      steam.position.set(b.x + (k - 1) * 0.5, 0.6 + k * 0.5, b.z);
+      steam.userData.ember = k * 3;
+      steam.userData.steam = true;
+      env.ownedMats.push(steam.material);
+      g.add(steam);
+    }
+  }
+  // floating embers
+  for (let i = 0; i < 22; i++) {
+    const e = mesh(box(0.06, 0.06, 0.06), basic('#ffa040'), (rand() - 0.5) * 24, 0.5 + rand() * 4, (rand() - 0.5) * 22);
     e.userData.ember = rand() * 10;
     g.add(e);
   }
+  addNodes(env, 'peak');
   return env;
 }
 
 function vault(): ZoneEnv {
   const env = newEnv();
-  Object.assign(env, { sky: '#120c06', fog: ['#1a1208', 10, 26], hemi: ['#ffd8a0', '#1a1008', 0.9], sun: ['#ffd090', 1.2] });
-  addGround(env, ['#4a3e30', '#433829', '#3e3326', '#504334'], 51, 0.1);
+  Object.assign(env, {
+    sky: { zenith: '#0a0604', horizon: '#6a4020', ground: '#1a1008' },
+    fog: { color: '#2a1a0c', density: 0.035 },
+    hemi: ['#ffd8a0', '#1a1008', 0.95],
+    sun: ['#ffd090', 1.4],
+  });
+  addGround(env, 'vault', { base: '#5a4c3a', dark: '#4a3e30', light: '#6e5e48', patch: '#3e3326', blades: false }, 51, 0.6, '#5a4c3a');
   const g = env.group;
-  for (let x = -5; x <= 5; x++)
-    for (let z = -5; z <= 5; z++) {
-      if (Math.hypot(x, z) > 6) continue;
-      g.add(mesh(box(0.98, 0.06, 0.98), mat((x + z) % 2 === 0 ? '#5a4c3a' : '#4e4232'), x, 0.03, z));
-    }
-  // arches
+  const floor = pathStrip(0, 6.5, 0, -6.5, 13, pathTexture('cobble', '#8a7458'));
+  g.add(floor.mesh);
+  env.owned.push(floor.geo);
+  // stone pillars + arches
+  const stone = lmat('#7a6e60', stoneTexture(false));
   const arch = () => {
-    const a = new THREE.Group();
-    const stone = mat('#6a5e50');
-    a.add(mesh(box(0.7, 3.4, 0.7), stone, -1.6, 1.7, 0), mesh(box(0.7, 3.4, 0.7), stone, 1.6, 1.7, 0));
+    const a = caster(new THREE.Group());
+    a.add(mesh(cyl(0.36, 0.42, 3.4, 10), stone, -1.6, 1.7, 0), mesh(cyl(0.36, 0.42, 3.4, 10), stone, 1.6, 1.7, 0));
     a.add(mesh(box(4, 0.6, 0.8), stone, 0, 3.6, 0));
     a.add(mesh(box(1.2, 0.5, 0.82), mat('#d4a843', '#6a5010', 0.4), 0, 3.6, 0.01));
     return a;
   };
   for (let i = 0; i < 5; i++) {
     const ang = Math.PI + (i / 4) * Math.PI;
-    const o = arch();
-    place(g, o, Math.cos(ang) * 8.5, Math.sin(ang) * 8.5, -ang + Math.PI / 2);
+    place(g, arch(), Math.cos(ang) * 8.5, Math.sin(ang) * 8.5, -ang + Math.PI / 2);
   }
-  // gold piles
+  const gold = new THREE.MeshStandardMaterial({ color: '#e8b838', metalness: 0.9, roughness: 0.3, emissive: '#6a4808', emissiveIntensity: 0.35 });
+  env.ownedMats.push(gold);
   const goldPile = (s: number) => {
     const p = new THREE.Group();
-    const gold = mat('#e8b838', '#8a6010', 0.5);
-    p.add(mesh(cone(0.9 * s, 0.7 * s, 7), gold, 0, 0.35 * s, 0));
-    for (let i = 0; i < 6; i++) p.add(mesh(cyl(0.12, 0.12, 0.04, 8), gold, Math.cos(i) * s, 0.03, Math.sin(i * 1.7) * s));
-    p.add(mesh(ico(0.12), basic('#e03050'), 0.2 * s, 0.6 * s, 0.2 * s));
+    p.add(mesh(cone(0.9 * s, 0.7 * s, 12), gold, 0, 0.35 * s, 0));
+    for (let i = 0; i < 8; i++) p.add(mesh(cyl(0.12, 0.12, 0.04, 10), gold, Math.cos(i) * s, 0.03, Math.sin(i * 1.7) * s));
+    p.add(mesh(sphere(0.12, 8, 6), basic('#e03050'), 0.2 * s, 0.6 * s, 0.2 * s));
     return p;
   };
   for (const [x, z, s] of [[-5.5, -6.5, 1.2], [5.8, -6, 1], [-7.5, 0.5, 0.8], [7.5, 1, 0.9], [2.5, -8, 1.4]] as const) place(g, goldPile(s), x, z);
-  // chests
   const chest = () => {
     const c = new THREE.Group();
-    c.add(mesh(box(0.9, 0.5, 0.6), mat('#6a4220'), 0, 0.25, 0));
-    c.add(mesh(box(0.92, 0.2, 0.62), mat('#7a5028'), 0, 0.6, 0));
-    c.add(mesh(box(0.15, 0.2, 0.05), mat('#d4a843'), 0, 0.45, 0.31));
+    const wood = lmat('#7a5028', pathTexture('dirt', '#6a4a2a'));
+    c.add(mesh(box(0.9, 0.5, 0.6), wood, 0, 0.25, 0));
+    c.add(mesh(cyl(0.3, 0.3, 0.9, 10, ), wood, 0, 0.5, 0).rotateZ(Math.PI / 2));
+    c.add(mesh(box(0.15, 0.2, 0.05), gold, 0, 0.45, 0.31));
     return c;
   };
   place(g, chest(), -3.5, -6.5, 0.3);
   place(g, chest(), 3.8, -6.2, -0.4);
-  // throne
-  const throne = new THREE.Group();
-  throne.add(mesh(box(1.6, 0.5, 1.2), mat('#5a4a3a'), 0, 0.25, 0));
+  const throne = caster(new THREE.Group());
+  throne.add(mesh(box(1.6, 0.5, 1.2), stone, 0, 0.25, 0));
   throne.add(mesh(box(1.6, 2.6, 0.3), mat('#7a1a2a'), 0, 1.3, -0.55));
-  throne.add(mesh(cone(0.2, 0.5, 4), mat('#d4a843', '#6a5010', 0.4), 0, 2.85, -0.55));
-  place(g, throne, 0, -4.4);
-  // torches
+  throne.add(mesh(cone(0.2, 0.5, 6), gold, 0, 2.85, -0.55));
+  place(g, throne, 0, -6.2);
   for (const [x, z] of [[-5, -3], [5, -3], [-5.5, 4.5], [5.5, 4.5]] as const) {
     place(g, torch('#ff9a30'), x, z);
-    pointLight(env, '#ffa040', 5, x, 1.9, z);
+    pointLight(env, '#ffa040', 6, x, 1.9, z);
   }
   return env;
 }
 
 export function buildZone(zone: SceneZone): ZoneEnv {
-  switch (zone) {
-    case 'farm':
-      return farm();
-    case 'woods':
-      return woods();
-    case 'crypt':
-      return crypt();
-    case 'peak':
-      return peak();
-    case 'vault':
-      return vault();
+  const env = (() => {
+    switch (zone) {
+      case 'farm':
+        return farm();
+      case 'woods':
+        return woods();
+      case 'crypt':
+        return crypt();
+      case 'peak':
+        return peak();
+      case 'vault':
+        return vault();
+    }
+  })();
+  const sky = skyDome(env.sky);
+  env.group.add(sky.mesh);
+  env.owned.push(sky.geo);
+  env.ownedMats.push(sky.mat);
+  applyShadows(env.group);
+  return env;
+}
+
+/**
+ * Shadows: every solid prop receives; only objects flagged with caster() (resource trees / rocks,
+ * buildings, bridges, pillars) cast. Flat decals, glows, flames, water and instanced decor never cast.
+ */
+export function applyShadows(root: THREE.Object3D) {
+  const walk = (o: THREE.Object3D, inherited: boolean) => {
+    const flag = o.userData.castShadow;
+    const cast = flag === undefined ? inherited : !!flag;
+    const m = o as THREE.Mesh;
+    if (m.isMesh && !o.userData.sky && !o.userData.ground && !o.userData.water) {
+      const material = m.material as THREE.Material;
+      const glow = material instanceof THREE.MeshBasicMaterial || material.transparent;
+      m.castShadow = cast && !glow && !(m as THREE.InstancedMesh).isInstancedMesh;
+      if (!glow) m.receiveShadow = true;
+    }
+    for (const c of o.children) walk(c, cast);
+  };
+  walk(root, false);
+}
+
+/** Number of meshes in the zone that cast shadows (kept small for phones; see tests). */
+export function countShadowCasters(root: THREE.Object3D): number {
+  let n = 0;
+  root.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh && o.castShadow && o.visible) n++;
+  });
+  return n;
+}
+
+/** Per-frame zone animation (flicker, sway, scrolling water/lava, embers, mist, nodes). */
+export function animateZone(env: ZoneEnv, t: number, dt: number) {
+  for (const f of env.flickers) f.light.intensity = f.base * (0.78 + 0.14 * Math.sin(t * 13 + f.base) + 0.08 * Math.sin(t * 29));
+  for (const s of env.spinners) s.rotation.z += dt * 0.6;
+  for (const s of env.scrollers) {
+    s.tex.offset.x = (s.tex.offset.x + dt * s.speed[0]) % 1;
+    s.tex.offset.y = (s.tex.offset.y + dt * s.speed[1]) % 1;
+  }
+  env.swayers.forEach((c, i) => {
+    c.rotation.z = Math.sin(t * 0.9 + i * 1.7) * 0.03;
+    c.rotation.x = Math.sin(t * 0.7 + i) * 0.02;
+  });
+  env.nodes.forEach((n, i) => animateNode(n, t, dt, i));
+  for (const o of env.group.children) {
+    if (o.userData.flame) o.scale.y = 0.85 + 0.2 * Math.sin(t * 18 + o.id);
+    else if (o.userData.ember !== undefined) {
+      o.position.y += dt * (o.userData.steam ? 0.35 : 0.6);
+      if (o.position.y > (o.userData.steam ? 2.4 : 5)) o.position.y = o.userData.steam ? 0.4 : 0.3;
+    } else if (o.userData.mist !== undefined) {
+      o.position.x += Math.sin(t * 0.2 + (o.userData.mist as number)) * dt * 0.25;
+    }
+    // flames nested one level down (campfires / torches)
+    for (const c of o.children) if (c.userData.flame) c.scale.y = 0.85 + 0.2 * Math.sin(t * 18 + c.id);
   }
 }

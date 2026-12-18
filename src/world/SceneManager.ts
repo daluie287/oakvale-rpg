@@ -1,15 +1,22 @@
 /**
- * Lightweight Three.js scene for the classic angled-camera world view.
- * Owns the renderer, camera, zone environment, characters and animations.
- * React talks to it through a small imperative API (see WorldViewport3D).
+ * Three.js scene for the classic angled-camera world view.
+ * Owns the renderer (ACES tone mapping, soft shadows), camera, zone environment, characters,
+ * resource nodes, tap-to-walk pathing and animations. React talks to it through a small
+ * imperative API (see WorldViewport3D). Path planning itself is pure (navigation.ts).
  */
 import * as THREE from 'three';
 import { getMonster } from '../engine/monsters.ts';
 import type { TierId } from '../engine/items.ts';
-import { basic, buildAdventurer, buildMonster, disposeCaches, type GearTints, type Rig } from './builders.ts';
-import { buildZone, type SceneZone, type ZoneEnv } from './zones.ts';
+import { basic, disposeCaches } from './builders.ts';
+import { animateRig, buildAdventurer, buildMonster, showTool, type GearTints, type Rig, type ToolKind } from './characters.ts';
+import {
+  ALLY_SLOTS, BOSS_SLOT, MONSTER_SLOTS, PLAYER_HOME, clampToWalkable, findPath, navFor, resourcesFor, surfaceY, type NavMap, type Vec2,
+} from './navigation.ts';
+import type { NodeVisual } from './props.ts';
+import { disposeTextures, glowTexture } from './textures.ts';
+import { animateZone, buildZone, type SceneZone, type ZoneEnv } from './zones.ts';
 
-import { isDrag, PLAYER_KEY } from './constants.ts';
+import { currentRenderPreset, isDrag, PLAYER_KEY, PLAYER_WALK_SPEED } from './constants.ts';
 export { PLAYER_KEY, webglAvailable } from './constants.ts';
 
 export interface SceneEntity {
@@ -22,13 +29,20 @@ export interface SceneEntity {
   dead?: boolean;
 }
 
+/** What the player is doing at a world resource. */
+export interface SceneActivity {
+  spot: string;
+  action: 'chop' | 'mine' | 'fish';
+}
+
 interface Actor {
   key: string;
   rig: Rig;
   scale: number;
   home: THREE.Vector3;
   pos: THREE.Vector3;
-  dest: THREE.Vector3;
+  /** Remaining waypoints (player) or a single destination (others). */
+  path: Vec2[];
   facing: number;
   attackT: number;
   hurtT: number;
@@ -39,14 +53,19 @@ interface Actor {
   sig: string;
 }
 
-
-const MONSTER_SLOTS: [number, number][] = [[0, -2.2], [-2.6, -1.2], [2.6, -1.2], [-1.4, -4.2], [1.6, -4.4]];
-const BOSS_SLOT: [number, number] = [0, -4.6];
-const ALLY_SLOTS: [number, number][] = [[-1.8, 2.7], [1.8, 2.7], [0, 3.8], [-3, 3.6]];
-const PLAYER_HOME = new THREE.Vector3(0, 0, 2.4);
+const TOOL_FOR: Record<SceneActivity['action'], ToolKind> = { chop: 'axe', mine: 'pickaxe', fish: 'rod' };
+const WALK_SPEED = PLAYER_WALK_SPEED;
+const SHADOW_HALF = 12;
 
 export interface SceneOptions {
+  /** Tapped a monster. */
   onPick?: (key: string) => void;
+  /** Tapped a tree / ore rock / fishing spot. */
+  onResource?: (key: string) => void;
+  /** Tapped walkable ground (free tap-to-walk). */
+  onGround?: (x: number, z: number) => void;
+  /** The player finished walking up to a monster or resource spot. */
+  onArrive?: (key: string) => void;
   /** Player walks over to its target (solo combat). In PQ, party holds formation. */
   walkToTarget?: boolean;
 }
@@ -54,24 +73,33 @@ export interface SceneOptions {
 export class SceneManager {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera: THREE.PerspectiveCamera;
+  readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 220);
   private container: HTMLElement;
   private opts: SceneOptions;
   private zone: SceneZone | null = null;
+  private nav: NavMap = navFor('farm');
   private env: ZoneEnv | null = null;
   private hemi = new THREE.HemisphereLight('#fff', '#444', 1.5);
   private sun = new THREE.DirectionalLight('#fff', 2);
   private actors = new Map<string, Actor>();
   private actorGroup = new THREE.Group();
-  private ring: THREE.Mesh;
+  private ring!: THREE.Mesh;
+  private clickRing!: THREE.Mesh;
+  private clickDot!: THREE.Sprite;
+  private clickT = -1;
   private targetKey: string | null = null;
+  private activity: SceneActivity | null = null;
+  /** Where the player is heading and what to report on arrival. */
+  private goal: { key: string | null; x: number; z: number } | null = null;
+  private actionActive = false;
+  private actionT = 0;
   private raf = 0;
-  private clock = new THREE.Clock();
+  private timer = new THREE.Timer();
   private elapsed = 0;
   private running = false;
   private yaw = 0;
   private yawTarget = 0;
-  private focus = new THREE.Vector3();
+  private focus = new THREE.Vector3(PLAYER_HOME.x, 0, PLAYER_HOME.z - 1);
   private ro: ResizeObserver | null = null;
   private width = 1;
   private height = 1;
@@ -79,26 +107,74 @@ export class SceneManager {
   private pointer = { down: false, id: -1, x: 0, y: 0, startX: 0, startY: 0, dragged: false };
   private raycaster = new THREE.Raycaster();
   private gear: GearTints = {};
+  private tmpV = new THREE.Vector3();
 
+  private inputBound = false;
+
+  /**
+   * Exception-safe: if anything fails after the WebGL renderer exists (e.g. a CanvasTexture can't get a
+   * 2D context), everything created so far is disposed and the canvas removed before rethrowing, so the
+   * 2D fallback never leaks an orphaned WebGL context or DOM canvas.
+   */
   constructor(container: HTMLElement, opts: SceneOptions = {}) {
     this.container = container;
     this.opts = opts;
+    const preset = currentRenderPreset();
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    try {
+      this.init(container, preset.pixelRatio, preset.shadowMapSize);
+    } catch (e) {
+      this.teardown();
+      throw e;
+    }
+  }
+
+  private init(container: HTMLElement, pixelRatio: number, shadowMapSize: number) {
+    this.renderer.setPixelRatio(pixelRatio);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    // Soft PCF filtering. three r18x folded PCFSoftShadowMap into PCFShadowMap (soft, radius-aware);
+    // requesting the old constant only logs a deprecation warning, so ask for the soft PCF path directly.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.touchAction = 'none';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80);
-    this.sun.position.set(6, 12, 5);
-    this.scene.add(this.hemi, this.sun, this.actorGroup);
+    // Soft sun with a tight, player-following shadow frustum (crisp + cheap on iPhone).
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+    const sc = this.sun.shadow.camera;
+    sc.left = -SHADOW_HALF;
+    sc.right = SHADOW_HALF;
+    sc.top = SHADOW_HALF;
+    sc.bottom = -SHADOW_HALF;
+    sc.near = 1;
+    sc.far = 60;
+    this.sun.shadow.bias = -0.0005;
+    this.sun.shadow.normalBias = 0.035;
+    this.sun.shadow.radius = 3;
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.actorGroup);
 
-    const ringGeo = new THREE.RingGeometry(0.75, 0.95, 24).rotateX(-Math.PI / 2);
+    const ringGeo = new THREE.RingGeometry(0.75, 0.95, 32).rotateX(-Math.PI / 2);
     this.ring = new THREE.Mesh(ringGeo, basic('#ffd34a', 0.9));
     this.ring.visible = false;
+    this.ring.renderOrder = 2;
     this.scene.add(this.ring);
+
+    // Classic yellow ground click-ring.
+    const clickGeo = new THREE.RingGeometry(0.28, 0.4, 32).rotateX(-Math.PI / 2);
+    this.clickRing = new THREE.Mesh(clickGeo, new THREE.MeshBasicMaterial({ color: '#ffd23a', transparent: true, opacity: 0, depthWrite: false }));
+    this.clickRing.visible = false;
+    this.clickRing.renderOrder = 3;
+    this.clickDot = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: glowTexture(), color: '#ffe070', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }),
+    );
+    this.clickDot.visible = false;
+    this.scene.add(this.clickRing, this.clickDot);
 
     this.resize();
     this.ro = new ResizeObserver(() => this.resize());
@@ -114,15 +190,12 @@ export class SceneManager {
   setZone(zone: SceneZone) {
     if (zone === this.zone) return;
     this.zone = zone;
-    if (this.env) {
-      this.scene.remove(this.env.group);
-      this.env.owned.forEach((g) => g.dispose());
-      this.env.ownedMats.forEach((m) => m.dispose());
-    }
+    this.nav = navFor(zone);
+    if (this.env) this.disposeEnv(this.env);
     this.env = buildZone(zone);
     this.scene.add(this.env.group);
-    this.scene.background = new THREE.Color(this.env.sky);
-    this.scene.fog = new THREE.Fog(this.env.fog[0], this.env.fog[1], this.env.fog[2]);
+    this.scene.background = new THREE.Color(this.env.sky.horizon);
+    this.scene.fog = new THREE.FogExp2(this.env.fog.color, this.env.fog.density);
     this.hemi.color.set(this.env.hemi[0]);
     this.hemi.groundColor.set(this.env.hemi[1]);
     this.hemi.intensity = this.env.hemi[2];
@@ -130,9 +203,13 @@ export class SceneManager {
     this.sun.intensity = this.env.sun[1];
     const player = this.actors.get(PLAYER_KEY);
     if (player) {
-      player.pos.copy(PLAYER_HOME);
-      player.dest.copy(PLAYER_HOME);
+      player.pos.set(PLAYER_HOME.x, 0, PLAYER_HOME.z);
+      player.path = [];
     }
+    this.goal = null;
+    this.actionActive = false;
+    this.focus.set(PLAYER_HOME.x, 0, PLAYER_HOME.z - 1);
+    this.applyActivity(true);
   }
 
   setPlayerGear(gear: GearTints) {
@@ -140,7 +217,10 @@ export class SceneManager {
     if (sig === JSON.stringify(this.gear)) return;
     this.gear = gear;
     const p = this.actors.get(PLAYER_KEY);
-    if (p) this.replaceRig(p, buildAdventurer(gear), sig);
+    if (p) {
+      this.replaceRig(p, buildAdventurer(gear), sig);
+      this.syncTool();
+    }
   }
 
   setEntities(list: SceneEntity[]) {
@@ -160,7 +240,7 @@ export class SceneManager {
         this.replaceRig(a, this.buildRig(e), sig);
       }
       a.home.set(slot[0], 0, slot[1]);
-      if (a.deadT < 0) a.dest.copy(a.home);
+      if (a.deadT < 0) a.path = [{ x: a.home.x, z: a.home.z }];
       if (e.dead && a.deadT < 0) a.deadT = 0;
       if (!e.dead && a.deadT >= 0) this.revive(a);
     }
@@ -176,6 +256,13 @@ export class SceneManager {
   setTarget(key: string | null) {
     this.targetKey = key;
     this.updateFacing();
+  }
+
+  /** Skilling at a world node (null = not gathering). */
+  setActivity(a: SceneActivity | null) {
+    const same = a?.spot === this.activity?.spot && a?.action === this.activity?.action;
+    this.activity = a;
+    if (!same) this.applyActivity(false);
   }
 
   /** Attack swing (and a lunge) for the given actor. */
@@ -194,6 +281,12 @@ export class SceneManager {
     if (a && a.deadT < 0) a.deadT = 0;
   }
 
+  /** A resource node reacts to a successful (or attempted) action. */
+  pulseNode(key: string) {
+    const n = this.env?.nodes.find((x) => x.key === key);
+    if (n) n.pulse = 0;
+  }
+
   revive(a: Actor | string) {
     const actor = typeof a === 'string' ? this.actors.get(a) : a;
     if (!actor) return;
@@ -208,18 +301,23 @@ export class SceneManager {
     this.yawTarget = 0;
   }
 
-  /** Screen position (CSS px within container) above an actor's head. */
+  /** Screen position (CSS px within container) above an actor's head (or a resource node). */
   project(key: string, out: { x: number; y: number; visible: boolean }, heightFrac = 1.05) {
     const a = this.actors.get(key);
-    if (!a) {
-      out.visible = false;
-      return out;
+    if (a) {
+      this.tmpV.set(a.pos.x, a.pos.y + a.rig.height * a.scale * heightFrac, a.pos.z);
+    } else {
+      const n = this.env?.nodes.find((x) => x.key === key);
+      if (!n) {
+        out.visible = false;
+        return out;
+      }
+      this.tmpV.set(n.root.position.x, n.height * heightFrac, n.root.position.z);
     }
-    const v = new THREE.Vector3(a.pos.x, a.pos.y + a.rig.height * a.scale * heightFrac, a.pos.z);
-    v.project(this.camera);
-    out.x = ((v.x + 1) / 2) * this.width;
-    out.y = ((1 - v.y) / 2) * this.height;
-    out.visible = v.z < 1 && a.rig.root.visible;
+    this.tmpV.project(this.camera);
+    out.x = ((this.tmpV.x + 1) / 2) * this.width;
+    out.y = ((1 - this.tmpV.y) / 2) * this.height;
+    out.visible = this.tmpV.z < 1 && (!a || a.rig.root.visible);
     return out;
   }
 
@@ -229,24 +327,47 @@ export class SceneManager {
   }
 
   dispose() {
+    this.teardown();
+  }
+
+  /** Releases everything; tolerant of a partially constructed instance (see constructor). */
+  private teardown() {
     this.stop();
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.ro?.disconnect();
-    this.unbindInput();
-    if (this.env) {
-      this.env.owned.forEach((g) => g.dispose());
-      this.env.ownedMats.forEach((m) => m.dispose());
-    }
-    this.ring.geometry.dispose();
+    this.ro = null;
+    if (this.inputBound) this.unbindInput();
+    if (this.env) this.disposeEnv(this.env);
+    this.env = null;
+    // These may be undefined if construction failed half-way.
+    this.ring?.geometry.dispose();
+    this.clickRing?.geometry.dispose();
+    (this.clickRing?.material as THREE.Material | undefined)?.dispose();
+    this.clickDot?.material.dispose();
+    this.sun.shadow.map?.dispose();
     this.scene.clear();
+    this.actors.clear();
     disposeCaches();
-    this.renderer.dispose();
-    this.renderer.forceContextLoss();
-    this.renderer.domElement.remove();
+    disposeTextures();
+    const r = this.renderer;
+    if (r) {
+      r.dispose();
+      r.forceContextLoss();
+      r.domElement.remove();
+    }
     this.frameListeners.clear();
   }
 
   // -------------------------------------------------------------- internals
+
+  private disposeEnv(env: ZoneEnv) {
+    this.scene.remove(env.group);
+    env.group.traverse((o) => {
+      if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
+    });
+    env.owned.forEach((g) => g.dispose());
+    env.ownedMats.forEach((m) => m.dispose());
+  }
 
   private buildRig(e: SceneEntity): Rig {
     if (e.kind === 'monster' && e.monsterId) {
@@ -255,15 +376,16 @@ export class SceneManager {
     }
     const shirts = { tank: '#7a2a2a', healer: '#e8e0f0', fighter: '#3a6a3a' };
     const t = e.tier;
-    if (e.role === 'healer') return buildAdventurer({ helm: undefined, weapon: t }, { shirt: shirts.healer, hair: '#e8c860', pants: '#6a5aa0' });
-    if (e.role === 'tank') return buildAdventurer({ weapon: t, shield: t, helm: t, body: t, legs: t }, { shirt: shirts.tank });
-    return buildAdventurer({ weapon: t, shield: t, body: t }, { shirt: shirts.fighter, hair: '#2a1a0a' });
+    if (e.role === 'healer') return buildAdventurer({ weapon: t }, { shirt: shirts.healer, hair: '#e8c860', pants: '#6a5aa0', cape: '#7a6ab0' });
+    if (e.role === 'tank') return buildAdventurer({ weapon: t, shield: t, helm: t, body: t, legs: t }, { shirt: shirts.tank, cape: '#5a1a1a' });
+    return buildAdventurer({ weapon: t, shield: t, body: t }, { shirt: shirts.fighter, hair: '#2a1a0a', cape: '#2a4a2a' });
   }
 
   private ensurePlayer() {
     if (this.actors.has(PLAYER_KEY)) return;
     const a = this.createActor(PLAYER_KEY, buildAdventurer(this.gear), [PLAYER_HOME.x, PLAYER_HOME.z]);
     a.sig = JSON.stringify(this.gear);
+    a.path = [];
   }
 
   private createActor(key: string, rig: Rig, slot: [number, number], e?: SceneEntity): Actor {
@@ -271,11 +393,10 @@ export class SceneManager {
     rig.root.scale.multiplyScalar(scale);
     const home = new THREE.Vector3(slot[0], 0, slot[1]);
     const a: Actor = {
-      key, rig, scale, home, pos: home.clone(), dest: home.clone(), facing: e?.kind === 'monster' ? 0 : Math.PI,
+      key, rig, scale, home, pos: home.clone(), path: [{ x: slot[0], z: slot[1] }], facing: e?.kind === 'monster' ? 0 : Math.PI,
       attackT: -1, hurtT: -1, deadT: e?.dead ? 99 : -1, walkPhase: 0, idlePhase: Math.random() * 6, lookAt: null, sig: '',
     };
-    rig.root.userData.key = key;
-    rig.root.traverse((o) => (o.userData.key = key));
+    this.tagRig(rig, key);
     rig.root.position.copy(a.pos);
     if (e?.dead) rig.root.visible = false;
     this.actorGroup.add(rig.root);
@@ -283,14 +404,71 @@ export class SceneManager {
     return a;
   }
 
+  private tagRig(rig: Rig, key: string) {
+    rig.root.userData.key = key;
+    rig.root.traverse((o) => {
+      o.userData.key = key;
+      const m = o as THREE.Mesh;
+      if (m.isMesh) m.receiveShadow = false;
+    });
+  }
+
   private replaceRig(a: Actor, rig: Rig, sig: string) {
     this.actorGroup.remove(a.rig.root);
     rig.root.scale.multiplyScalar(a.scale);
-    rig.root.userData.key = a.key;
-    rig.root.traverse((o) => (o.userData.key = a.key));
+    this.tagRig(rig, a.key);
     a.rig = rig;
     a.sig = sig;
     this.actorGroup.add(rig.root);
+  }
+
+  private syncTool() {
+    const p = this.actors.get(PLAYER_KEY);
+    if (!p) return;
+    showTool(p.rig, this.activity && this.actionActive ? TOOL_FOR[this.activity.action] : null);
+  }
+
+  /** Route the player to `to` (clamped & bridge-aware) and report `key` on arrival. */
+  private walkPlayer(to: Vec2, key: string | null) {
+    const p = this.actors.get(PLAYER_KEY);
+    if (!p) return;
+    const dest = clampToWalkable(this.nav, to);
+    this.goal = { key, x: dest.x, z: dest.z };
+    p.path = findPath(this.nav, { x: p.pos.x, z: p.pos.z }, dest);
+  }
+
+  /** Re-plan for the current activity (walk to the node's stand point). */
+  private applyActivity(force: boolean) {
+    const a = this.activity;
+    const node = a ? this.env?.nodes.find((n) => n.key === a.spot) : undefined;
+    this.actionActive = false;
+    this.actionT = 0;
+    if (a && node) {
+      const stand = this.standPoint(node);
+      if (force || this.goal?.key !== a.spot) this.walkPlayer(stand, a.spot);
+    } else if (this.goal?.key && this.goal.key.startsWith('res:')) {
+      this.cancelGoal();
+    }
+    this.syncTool();
+  }
+
+  /**
+   * Stop / Flee: the player halts where it stands (waypoints dropped) and puts the tool away.
+   * Only called when the cancelled goal is a monster / resource, so a fresh free-walk
+   * (goal key `null`) is never interrupted.
+   */
+  private cancelGoal() {
+    this.goal = null;
+    const p = this.actors.get(PLAYER_KEY);
+    if (p) p.path = [];
+    this.actionActive = false;
+    this.actionT = 0;
+    this.syncTool();
+  }
+
+  private standPoint(node: NodeVisual): Vec2 {
+    const res = this.zone ? findStand(this.zone, node.key) : null;
+    return res ?? { x: node.root.position.x, z: node.root.position.z + 1 };
   }
 
   private updateFacing() {
@@ -298,15 +476,27 @@ export class SceneManager {
     const player = this.actors.get(PLAYER_KEY);
     for (const a of this.actors.values()) {
       if (a.key === PLAYER_KEY) a.lookAt = target ? target.key : null;
-      else if (this.actors.get(a.key)?.rig && this.isMonsterKey(a.key)) a.lookAt = target?.key === a.key || !target ? PLAYER_KEY : null;
+      else if (this.isMonsterKey(a.key)) a.lookAt = target?.key === a.key || !target ? PLAYER_KEY : null;
       else a.lookAt = target ? target.key : null; // allies face the target
     }
-    if (player && this.opts.walkToTarget) {
+    if (!player) return;
+    if (this.opts.walkToTarget) {
       if (target && target.deadT < 0) {
-        const dir = new THREE.Vector3().subVectors(PLAYER_HOME, target.home).setY(0).normalize();
-        const reach = 0.9 + target.rig.radius * target.scale;
-        player.dest.copy(target.home).addScaledVector(dir, reach);
-      } else player.dest.copy(PLAYER_HOME);
+        if (this.goal?.key !== target.key) {
+          // Approach from whichever side the player is on (pathing crosses the bridge when needed).
+          const dir = new THREE.Vector3().subVectors(player.pos, target.home).setY(0);
+          if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1);
+          dir.normalize();
+          const reach = 0.9 + target.rig.radius * target.scale;
+          this.walkPlayer({ x: target.home.x + dir.x * reach, z: target.home.z + dir.z * reach }, target.key);
+        }
+      } else if (this.goal?.key && !this.goal.key.startsWith('res:')) {
+        // Target gone (Flee / Stop / dead): stop where we are (free roaming — no snapping back home).
+        this.cancelGoal();
+      }
+    } else {
+      // Party formation: hold the home slot.
+      player.path = [{ x: PLAYER_HOME.x, z: PLAYER_HOME.z }];
     }
   }
 
@@ -318,11 +508,12 @@ export class SceneManager {
   private start() {
     if (this.running) return;
     this.running = true;
-    this.clock.getDelta();
-    const loop = () => {
+    this.timer.reset();
+    const loop = (ts: number) => {
       if (!this.running) return;
       this.raf = requestAnimationFrame(loop);
-      this.tick(Math.min(0.05, this.clock.getDelta()));
+      this.timer.update(ts);
+      this.tick(Math.min(0.05, this.timer.getDelta()));
     };
     this.raf = requestAnimationFrame(loop);
   }
@@ -352,38 +543,52 @@ export class SceneManager {
   private tick(dt: number) {
     this.elapsed += dt;
     const t = this.elapsed;
-    if (this.env) {
-      for (const f of this.env.flickers) f.light.intensity = f.base * (0.78 + 0.14 * Math.sin(t * 13 + f.base) + 0.08 * Math.sin(t * 29));
-      for (const s of this.env.spinners) s.rotation.z += dt * 0.6;
-      this.env.group.traverse((o) => {
-        if (o.userData.flame) o.scale.y = 0.85 + 0.2 * Math.sin(t * 18 + o.id);
-        else if (o.userData.ember !== undefined) {
-          o.position.y += dt * 0.6;
-          if (o.position.y > 5) o.position.y = 0.3;
-        }
-      });
-    }
+    if (this.env) animateZone(this.env, t, dt);
     for (const a of this.actors.values()) this.animateActor(a, dt, t);
 
-    // target ring
+    // target ring: monster target, else the node being worked
     const target = this.targetKey ? this.actors.get(this.targetKey) : undefined;
+    const node = this.activity ? this.env?.nodes.find((n) => n.key === this.activity!.spot) : undefined;
     if (target && target.deadT < 0) {
       this.ring.visible = true;
-      this.ring.position.set(target.pos.x, 0.06, target.pos.z);
+      this.ring.position.set(target.pos.x, target.pos.y + 0.06, target.pos.z);
       const s = Math.max(0.6, target.rig.radius * target.scale * 1.1);
       this.ring.scale.setScalar(s * (1 + 0.05 * Math.sin(t * 5)));
       this.ring.rotation.y += dt;
+    } else if (node) {
+      this.ring.visible = true;
+      this.ring.position.set(node.root.position.x, 0.06, node.root.position.z);
+      this.ring.scale.setScalar(node.radius * 1.15 * (1 + 0.05 * Math.sin(t * 5)));
+      this.ring.rotation.y += dt;
     } else this.ring.visible = false;
 
-    // camera: classic angled view orbiting the player
+    // ground click ring: expand + fade
+    if (this.clickT >= 0) {
+      this.clickT += dt;
+      const p = this.clickT / 0.55;
+      if (p >= 1) {
+        this.clickT = -1;
+        this.clickRing.visible = false;
+        this.clickDot.visible = false;
+      } else {
+        this.clickRing.scale.setScalar(0.6 + p * 1.5);
+        (this.clickRing.material as THREE.MeshBasicMaterial).opacity = 1 - p;
+        this.clickDot.material.opacity = 0.9 * (1 - p);
+        this.clickDot.scale.setScalar(0.7 * (1 - p * 0.5));
+      }
+    }
+
+    // camera: smooth damped follow of the player
     this.yaw += (this.yawTarget - this.yaw) * Math.min(1, dt * 10);
     const player = this.actors.get(PLAYER_KEY);
-    const fx = player ? player.pos.x * 0.6 : 0;
-    const fz = player ? player.pos.z * 0.6 - 1 : -1;
-    this.focus.x += (fx - this.focus.x) * Math.min(1, dt * 3);
-    this.focus.z += (fz - this.focus.z) * Math.min(1, dt * 3);
+    const follow = this.opts.walkToTarget !== false && !!this.opts.onGround;
+    const fx = player ? (follow ? player.pos.x : player.pos.x * 0.6) : 0;
+    const fz = player ? (follow ? player.pos.z - 1.2 : player.pos.z * 0.6 - 1) : -1;
+    const k = 1 - Math.exp(-dt * 3.2);
+    this.focus.x += (fx - this.focus.x) * k;
+    this.focus.z += (fz - this.focus.z) * k;
     const portrait = this.width / this.height < 0.9;
-    const dist = portrait ? 14.5 : 12;
+    const dist = portrait ? 16 : 13;
     const pitch = 0.88; // ~50°
     this.camera.position.set(
       this.focus.x + Math.sin(this.yaw) * Math.cos(pitch) * dist,
@@ -392,69 +597,109 @@ export class SceneManager {
     );
     this.camera.lookAt(this.focus.x, 0.6, this.focus.z);
 
+    // sun + shadow frustum follow the focus, snapped to shadow texels to avoid shimmering
+    const texel = (SHADOW_HALF * 2) / this.sun.shadow.mapSize.x;
+    const sx = Math.round(this.focus.x / texel) * texel;
+    const sz = Math.round(this.focus.z / texel) * texel;
+    this.sun.target.position.set(sx, 0, sz);
+    this.sun.position.set(sx + 9, 16, sz + 7);
+
     this.renderer.render(this.scene, this.camera);
     this.frameListeners.forEach((fn) => fn());
   }
 
   private animateActor(a: Actor, dt: number, t: number) {
     const { rig } = a;
+    const isPlayer = a.key === PLAYER_KEY;
     // death: tip over and sink, then hide
     if (a.deadT >= 0) {
       a.deadT += dt;
       const k = Math.min(1, a.deadT / 0.5);
-      rig.root.rotation.z = (Math.PI / 2) * k * (a.key === PLAYER_KEY ? -1 : 1);
+      rig.root.rotation.z = (Math.PI / 2) * k * (isPlayer ? -1 : 1);
       rig.body.position.y = -Math.max(0, a.deadT - 0.6) * 0.8;
       if (a.deadT > 1.6) rig.root.visible = false;
       return;
     }
 
-    // movement
-    const toDest = new THREE.Vector3().subVectors(a.dest, a.pos).setY(0);
-    const dist = toDest.length();
-    const moving = dist > 0.05;
-    if (moving) {
-      const step = Math.min(dist, dt * 4.2);
-      a.pos.addScaledVector(toDest.normalize(), step);
-      a.walkPhase += dt * 11;
-      a.facing = lerpAngle(a.facing, Math.atan2(toDest.x, toDest.z), Math.min(1, dt * 12));
-    } else {
-      a.walkPhase *= 0.85;
-      const look = a.lookAt ? this.actors.get(a.lookAt) : undefined;
-      if (look) {
-        const d = new THREE.Vector3().subVectors(look.pos, a.pos);
-        a.facing = lerpAngle(a.facing, Math.atan2(d.x, d.z), Math.min(1, dt * 8));
+    // movement along waypoints
+    let moving = false;
+    let budget = dt * (isPlayer ? WALK_SPEED : 4.2);
+    while (a.path.length && budget > 0) {
+      const wp = a.path[0];
+      const dx = wp.x - a.pos.x;
+      const dz = wp.z - a.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.04) {
+        a.path.shift();
+        continue;
+      }
+      const step = Math.min(d, budget);
+      a.pos.x += (dx / d) * step;
+      a.pos.z += (dz / d) * step;
+      budget -= step;
+      moving = true;
+      a.facing = lerpAngle(a.facing, Math.atan2(dx, dz), Math.min(1, dt * 12));
+      if (step >= d) a.path.shift();
+    }
+    a.pos.y = surfaceY(this.nav, a.pos);
+    if (moving) a.walkPhase += dt * 11;
+    else a.walkPhase *= 0.85;
+
+    if (isPlayer && !moving && this.goal) {
+      // Arrived: report once, then start the gathering animation if applicable.
+      const key = this.goal.key;
+      this.goal = null;
+      if (key) {
+        if (this.activity && key === this.activity.spot) {
+          this.actionActive = true;
+          this.actionT = 0;
+          this.syncTool();
+        }
+        this.opts.onArrive?.(key);
       }
     }
-    const swing = Math.sin(a.walkPhase) * (moving ? 0.7 : 0);
-    if (rig.legL) rig.legL.rotation.x = swing;
-    if (rig.legR) rig.legR.rotation.x = -swing;
 
-    // idle breathing / bob
+    if (!moving) {
+      const look = a.lookAt ? this.actors.get(a.lookAt) : undefined;
+      let lx: number | null = null;
+      let lz = 0;
+      if (look) {
+        lx = look.pos.x - a.pos.x;
+        lz = look.pos.z - a.pos.z;
+      } else if (isPlayer && this.actionActive && this.activity) {
+        const n = this.env?.nodes.find((x) => x.key === this.activity!.spot);
+        if (n) {
+          lx = n.root.position.x - a.pos.x;
+          lz = n.root.position.z - a.pos.z;
+        }
+      }
+      if (lx !== null && Math.hypot(lx, lz) > 1e-3) a.facing = lerpAngle(a.facing, Math.atan2(lx, lz), Math.min(1, dt * 8));
+    }
+
     a.idlePhase += dt;
-    rig.body.position.y = moving ? Math.abs(Math.sin(a.walkPhase)) * 0.06 : Math.sin(a.idlePhase * 2) * 0.02;
-    if (rig.wings) rig.wings.forEach((w, i) => (w.rotation.z = (i ? -1 : 1) * (0.2 + Math.sin(t * 4 + i) * 0.25)));
-
-    // attack: arm swing + lunge toward target
+    let attack = -1;
     let lunge = 0;
     if (a.attackT >= 0) {
       a.attackT += dt;
       const p = a.attackT / 0.42;
       if (p >= 1) a.attackT = -1;
       else {
-        const k = Math.sin(p * Math.PI);
-        lunge = k * 0.35;
-        if (rig.quadruped) {
-          if (rig.head) rig.head.rotation.x = k * 0.5;
-        } else if (rig.armR) {
-          // wind up then slash down
-          rig.armR.rotation.x = p < 0.35 ? -2.6 * (p / 0.35) : -2.6 + 3.2 * ((p - 0.35) / 0.65);
-        }
+        attack = p;
+        lunge = Math.sin(p * Math.PI) * 0.35;
       }
-    } else {
-      if (rig.armR && !rig.quadruped) rig.armR.rotation.x = moving ? -swing : -0.25 + Math.sin(a.idlePhase * 2) * 0.04;
-      if (rig.head && rig.quadruped) rig.head.rotation.x = Math.sin(a.idlePhase * 1.5) * 0.08;
     }
-    if (rig.armL && !rig.quadruped) rig.armL.rotation.x = moving ? swing : -0.35;
+    const acting = isPlayer && this.actionActive && !!this.activity && !moving;
+    if (acting) this.actionT += dt;
+    animateRig(rig, {
+      t,
+      dt,
+      moving,
+      walkPhase: a.walkPhase,
+      idlePhase: a.idlePhase,
+      attack,
+      action: acting ? this.activity!.action : 'none',
+      actionPhase: this.actionT,
+    });
 
     // hurt: quick squash + knockback
     let knock = 0;
@@ -480,6 +725,7 @@ export class SceneManager {
   // -------------------------------------------------------------- input
 
   private bindInput() {
+    this.inputBound = true;
     const el = this.renderer.domElement;
     el.addEventListener('pointerdown', this.onDown);
     el.addEventListener('pointermove', this.onMove);
@@ -489,6 +735,7 @@ export class SceneManager {
   }
 
   private unbindInput() {
+    this.inputBound = false;
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.onDown);
     el.removeEventListener('pointermove', this.onMove);
@@ -540,27 +787,75 @@ export class SceneManager {
 
   private pick(clientX: number, clientY: number) {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const ndc = new THREE.Vector2((sx / rect.width) * 2 - 1, -(sy / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
-    const roots = [...this.actors.values()].filter((a) => a.key !== PLAYER_KEY && a.deadT < 0 && this.isMonsterKey(a.key)).map((a) => a.rig.root);
-    const hits = this.raycaster.intersectObjects(roots, true);
-    let key: string | undefined = hits[0]?.object.userData.key;
-    if (!key) {
-      // forgiving touch: nearest monster to the tap within 48px
-      let best = 48;
-      const tmp = { x: 0, y: 0, visible: false };
-      for (const a of this.actors.values()) {
-        if (a.key === PLAYER_KEY || a.deadT >= 0 || !this.isMonsterKey(a.key)) continue;
-        this.project(a.key, tmp, 0.5);
-        const d = Math.hypot(tmp.x - (clientX - rect.left), tmp.y - (clientY - rect.top));
-        if (tmp.visible && d < best) {
-          best = d;
-          key = a.key;
-        }
+    const monsters = [...this.actors.values()].filter((a) => a.key !== PLAYER_KEY && a.deadT < 0 && this.isMonsterKey(a.key));
+    const hits = this.raycaster.intersectObjects(monsters.map((a) => a.rig.root), true);
+    const monsterKey: string | undefined = hits[0]?.object.userData.key;
+    if (monsterKey) return this.opts.onPick?.(monsterKey);
+
+    const nodes = this.env?.nodes ?? [];
+    if (this.opts.onResource && nodes.length) {
+      const nh = this.raycaster.intersectObjects(nodes.map((n) => n.root), true);
+      const nodeKey: string | undefined = nh[0]?.object.userData.key;
+      if (nodeKey) return this.opts.onResource(nodeKey);
+    }
+
+    // forgiving touch: nearest monster (48px) or resource (40px) to the tap
+    const tmp = { x: 0, y: 0, visible: false };
+    let best = 48;
+    let key: string | undefined;
+    for (const a of monsters) {
+      this.project(a.key, tmp, 0.5);
+      const d = Math.hypot(tmp.x - sx, tmp.y - sy);
+      if (tmp.visible && d < best) {
+        best = d;
+        key = a.key;
       }
     }
-    if (key) this.opts.onPick?.(key);
+    if (key) return this.opts.onPick?.(key);
+    if (this.opts.onResource) {
+      best = 40;
+      for (const n of nodes) {
+        this.project(n.key, tmp, 0.4);
+        const d = Math.hypot(tmp.x - sx, tmp.y - sy);
+        if (tmp.visible && d < best) {
+          best = d;
+          key = n.key;
+        }
+      }
+      if (key) return this.opts.onResource(key);
+    }
+
+    // free tap-to-walk on the ground
+    if (!this.opts.onGround || !this.env) return;
+    const gh = this.raycaster.intersectObject(this.env.ground, false)[0];
+    let point: Vec2 | null = gh ? { x: gh.point.x, z: gh.point.z } : null;
+    if (!point) {
+      // Fallback: intersect the y=0 plane (e.g. tapping over the water surface).
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const v = this.raycaster.ray.intersectPlane(plane, this.tmpV);
+      point = v ? { x: v.x, z: v.z } : null;
+    }
+    if (!point) return;
+    const dest = clampToWalkable(this.nav, point);
+    this.walkPlayer(dest, null);
+    this.actionActive = false;
+    this.syncTool();
+    this.clickT = 0;
+    this.clickRing.visible = true;
+    this.clickDot.visible = true;
+    const y = surfaceY(this.nav, dest) + 0.05;
+    this.clickRing.position.set(dest.x, y, dest.z);
+    this.clickDot.position.set(dest.x, y + 0.1, dest.z);
+    this.opts.onGround(dest.x, dest.z);
   }
+}
+
+function findStand(zone: SceneZone, key: string): Vec2 | null {
+  return resourcesFor(zone).find((r) => r.key === key)?.stand ?? null;
 }
 
 function lerpAngle(a: number, b: number, t: number) {

@@ -1,13 +1,16 @@
-import { addItem, capacityFor, countItem, removeItem } from './inventory.ts';
-import { getItem } from './items.ts';
+import { TICK_MS } from './combat.ts';
+import { addItem, capacityFor, countItem, MAX_SAFE_QUANTITY, removeItem } from './inventory.ts';
+import { EQUIP_SLOTS, getItem, isItem, PICKAXE_INFO, type ItemDef } from './items.ts';
 import { grantXp, level, type Player } from './player.ts';
 import type { Rng } from './rng.ts';
 import type { SkillId } from './xp.ts';
 
+export type GatherSkill = 'woodcutting' | 'fishing' | 'mining';
+
 export interface GatherNode {
   id: string;
   name: string;
-  skill: 'woodcutting' | 'fishing';
+  skill: GatherSkill;
   level: number;
   xp: number;
   product: string;
@@ -30,7 +33,100 @@ export const FISHING_SPOTS: GatherNode[] = [
   { id: 'swordfish_spot', name: 'Swordfish', skill: 'fishing', level: 30, xp: 100, product: 'raw_swordfish', base: 0.35, color: '#1a5a98' },
 ];
 
-export const GATHER_NODES: Record<string, GatherNode> = Object.fromEntries([...TREES, ...FISHING_SPOTS].map((n) => [n.id, n]));
+export const ORE_ROCKS: GatherNode[] = [
+  { id: 'copper_rock', name: 'Copper Rock', skill: 'mining', level: 1, xp: 18, product: 'copper_ore', base: 0.5, color: '#c8743a' },
+  { id: 'iron_rock', name: 'Iron Rock', skill: 'mining', level: 15, xp: 35, product: 'iron_ore', base: 0.45, color: '#8a5a48' },
+  { id: 'coal_rock', name: 'Coal Rock', skill: 'mining', level: 30, xp: 50, product: 'coal', base: 0.4, color: '#2a2a2e' },
+  { id: 'mithril_rock', name: 'Mithril Rock', skill: 'mining', level: 45, xp: 80, product: 'mithril_ore', base: 0.35, color: '#4a5fa8' },
+  { id: 'adamantite_rock', name: 'Adamantite Rock', skill: 'mining', level: 60, xp: 95, product: 'adamantite_ore', base: 0.3, color: '#3f8a52' },
+  { id: 'runite_rock', name: 'Runite Rock', skill: 'mining', level: 75, xp: 125, product: 'runite_ore', base: 0.25, color: '#3fb6c8' },
+];
+
+export const GATHER_NODES: Record<string, GatherNode> = Object.fromEntries([...TREES, ...FISHING_SPOTS, ...ORE_ROCKS].map((n) => [n.id, n]));
+
+export function isGatherNode(id: string): boolean {
+  return Object.hasOwn(GATHER_NODES, id);
+}
+
+// ---------------------------------------------------------------- pickaxes
+
+export const PICKAXE_IDS: string[] = PICKAXE_INFO.map((p) => `${p.tier}_pickaxe`);
+
+/**
+ * The best pickaxe the player owns (bag, bank or equipped) whose Mining requirement they meet.
+ * OSRS-style QoL: no need to equip it — it is used automatically.
+ */
+export interface PickaxeAdvice {
+  /** Best pickaxe the player can use at their Mining level. */
+  id: string;
+  name: string;
+  price: number;
+  level: number;
+  /** The next tier and the Mining level that unlocks it (null at the top tier). */
+  next: { id: string; name: string; level: number } | null;
+}
+
+/** Which pickaxe to buy for a given Mining level (never one the player can't use yet). */
+export function recommendedPickaxe(miningLevel: number): PickaxeAdvice {
+  let i = 0;
+  for (let k = 0; k < PICKAXE_INFO.length; k++) if (PICKAXE_INFO[k].level <= miningLevel) i = k;
+  const cur = PICKAXE_INFO[i];
+  const nxt = PICKAXE_INFO[i + 1];
+  const id = `${cur.tier}_pickaxe`;
+  return {
+    id,
+    name: getItem(id).name,
+    price: cur.price,
+    level: cur.level,
+    next: nxt ? { id: `${nxt.tier}_pickaxe`, name: getItem(`${nxt.tier}_pickaxe`).name, level: nxt.level } : null,
+  };
+}
+
+/** One-line shop hint for a player without a usable pickaxe. */
+export function pickaxeHint(p: Player): string {
+  const rec = recommendedPickaxe(level(p, 'mining'));
+  const next = rec.next ? ` ${rec.next.name.replace(' Pickaxe', '')} unlocks at Mining ${rec.next.level}.` : '';
+  return `Buy a ${rec.name} (${rec.price} GP) at the General Store.${next}`;
+}
+
+export function bestPickaxe(p: Player): ItemDef | null {
+  const mining = level(p, 'mining');
+  const owned = new Set<string>();
+  for (const s of p.inventory) if (s) owned.add(s.id);
+  for (const [id, q] of Object.entries(p.bank)) if (q > 0) owned.add(id);
+  for (const slot of EQUIP_SLOTS) {
+    const id = p.equipment[slot];
+    if (id) owned.add(id);
+  }
+  for (let i = PICKAXE_IDS.length - 1; i >= 0; i--) {
+    const id = PICKAXE_IDS[i];
+    if (!owned.has(id) || !isItem(id)) continue;
+    const def = getItem(id);
+    if (!def.req || mining >= def.req.level) return def;
+  }
+  return null;
+}
+
+/** Mining speed multiplier from the best usable pickaxe (0 = no pickaxe, cannot mine). */
+export function miningSpeed(p: Player): number {
+  return bestPickaxe(p)?.speed ?? 0;
+}
+
+/** Milliseconds between skilling attempts. Mining swings faster with better pickaxes. */
+export function skillTickMs(p: Player, nodeId: string | null): number {
+  const node = nodeId && isGatherNode(nodeId) ? GATHER_NODES[nodeId] : null;
+  if (!node || node.skill !== 'mining') return TICK_MS;
+  const speed = miningSpeed(p);
+  return speed > 0 ? Math.round(TICK_MS / speed) : TICK_MS;
+}
+
+const ATTEMPT_MSG: Record<GatherSkill, string> = {
+  woodcutting: 'You swing your axe at the tree.',
+  fishing: 'You attempt to catch a fish.',
+  mining: 'You swing your pickaxe at the rock.',
+};
+
+const STAT_KEY = { woodcutting: 'logsCut', fishing: 'fishCaught', mining: 'oresMined' } as const;
 
 export function gatherChance(skillLevel: number, node: GatherNode): number {
   if (skillLevel < node.level) return 0;
@@ -48,24 +144,28 @@ export interface SkillResult {
 }
 
 export function gather(p: Player, nodeId: string, rng: Rng): SkillResult {
-  const node = GATHER_NODES[nodeId];
+  const node = isGatherNode(nodeId) ? GATHER_NODES[nodeId] : undefined;
   if (!node) return { player: p, ok: false, success: false, message: 'Nothing here.', stop: true };
   const lvl = level(p, node.skill);
   if (lvl < node.level) return { player: p, ok: false, success: false, message: `You need level ${node.level} to do that.`, stop: true };
+  if (node.skill === 'mining' && !bestPickaxe(p)) {
+    return { player: p, ok: false, success: false, message: 'You need a pickaxe to mine this rock. Buy one at the General Store.', stop: true };
+  }
   if (capacityFor(p.inventory, node.product) <= 0) return { player: p, ok: false, success: false, message: 'Your inventory is too full to hold any more.', stop: true };
   if (rng() >= gatherChance(lvl, node)) {
-    return { player: p, ok: true, success: false, message: node.skill === 'woodcutting' ? 'You swing your axe at the tree.' : 'You attempt to catch a fish.' };
+    return { player: p, ok: true, success: false, message: ATTEMPT_MSG[node.skill] };
   }
   const inv = addItem(p.inventory, node.product, 1).inv;
-  const statKey = node.skill === 'woodcutting' ? 'logsCut' : 'fishCaught';
-  const r = grantXp({ ...p, inventory: inv, stats: { ...p.stats, [statKey]: p.stats[statKey] + 1 } }, node.skill, node.xp);
+  const statKey = STAT_KEY[node.skill];
+  const stats = { ...p.stats, [statKey]: Math.min(MAX_SAFE_QUANTITY, p.stats[statKey] + 1) };
+  const r = grantXp({ ...p, inventory: inv, stats }, node.skill, node.xp);
   return {
     player: r.player,
     ok: true,
     success: true,
     xp: node.xp,
     levelUp: r.levelUp ? { skill: node.skill, level: r.levelUp } : null,
-    message: `You get some ${getItem(node.product).name.toLowerCase()}.`,
+    message: node.skill === 'mining' ? `You manage to mine some ${getItem(node.product).name.toLowerCase()}.` : `You get some ${getItem(node.product).name.toLowerCase()}.`,
   };
 }
 

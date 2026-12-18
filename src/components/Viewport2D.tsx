@@ -3,8 +3,9 @@ import { getMonster } from '../engine/monsters.ts';
 import { TIER_INFO } from '../engine/items.ts';
 import { FxLayer } from '../world/fx.ts';
 import { PLAYER_KEY } from '../world/constants.ts';
-import type { SceneZone } from '../world/zones.ts';
-import { AdventurerGlyph, MonsterGlyph } from './Icons.tsx';
+import { resourcesFor, type SceneZone } from '../world/navigation.ts';
+import { GATHER_NODES } from '../engine/skilling.ts';
+import { AdventurerGlyph, ItemIcon, MonsterGlyph } from './Icons.tsx';
 import type { ViewportProps } from './viewportTypes.ts';
 
 const BACKDROPS: Record<SceneZone, string> = {
@@ -65,10 +66,28 @@ export default function Viewport2D(props: ViewportProps) {
           void el.offsetWidth;
           el.classList.add('shake');
         }
+      } else if (ev.kind === 'node') {
+        const el = cardRefs.current.get(ev.anchor)?.querySelector('[data-sprite]') as HTMLElement | null;
+        if (el) {
+          el.classList.remove('shake');
+          void el.offsetWidth;
+          el.classList.add('shake');
+        }
       } else if (ev.kind !== 'death' && ev.kind !== 'revive') layer.spawn(ev);
     }
   }, [props.fx]);
 
+  // No walking in 2D: the player is "there" as soon as a target / node is chosen.
+  const onArrive = props.onArrive;
+  const spot = props.activity?.spot;
+  useEffect(() => {
+    if (props.targetKey) onArrive?.(props.targetKey);
+  }, [props.targetKey, onArrive]);
+  useEffect(() => {
+    if (spot) onArrive?.(spot);
+  }, [spot, onArrive]);
+
+  const resources = props.onResource ? resourcesFor(props.zone) : [];
   const monsters = props.entities.filter((e) => e.kind === 'monster');
   const allies = props.entities.filter((e) => e.kind === 'ally');
   const weapon = props.player.gear.weapon ? TIER_INFO[props.player.gear.weapon].color : '#8a8a8a';
@@ -82,7 +101,8 @@ export default function Viewport2D(props: ViewportProps) {
 
   return (
     <div ref={rootRef} className="relative w-full h-full overflow-hidden select-none" style={{ background: BACKDROPS[props.zone] }}>
-      <div className="absolute inset-x-0 top-[8%] flex justify-center gap-2 px-2 flex-wrap">
+      <div className="absolute inset-0 flex flex-col justify-between gap-1 pt-5 pb-3 overflow-hidden">
+      <div className="flex justify-center gap-2 px-2 flex-wrap">
         {monsters.map((m) => {
           const def = m.monsterId ? getMonster(m.monsterId) : null;
           const selected = props.targetKey === m.key;
@@ -109,7 +129,35 @@ export default function Viewport2D(props: ViewportProps) {
           );
         })}
       </div>
-      <div className="absolute inset-x-0 bottom-[10%] flex justify-center items-end gap-3">
+      {resources.length > 0 && (
+        <div className="flex justify-center gap-1.5 px-2 flex-wrap">
+          {resources.map((r) => {
+            const node = GATHER_NODES[r.nodeId];
+            const active = spot === r.key;
+            return (
+              <button
+                key={r.key}
+                ref={(el) => {
+                  if (el) cardRefs.current.set(r.key, el);
+                  else cardRefs.current.delete(r.key);
+                }}
+                onClick={() => props.onResource?.(r.key)}
+                className={`flex items-center gap-1 rounded-md px-1.5 py-1 min-h-[44px] text-[10px] leading-tight text-left ${active ? 'bg-gold/25 ring-2 ring-gold' : 'bg-black/35'}`}
+                aria-label={`${r.kind === 'tree' ? 'Chop' : r.kind === 'rock' ? 'Mine' : 'Fish'} ${node.name}`}
+              >
+                <span data-sprite className={active ? 'bob' : ''}>
+                  <ItemIcon id={node.product} size={24} />
+                </span>
+                <span className="text-parch">
+                  {node.name}
+                  <span className="block text-parch/60 font-mono">Lv {node.level}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex justify-center items-end gap-3">
         {allies.map((a) => (
           <div
             key={a.key}
@@ -139,6 +187,7 @@ export default function Viewport2D(props: ViewportProps) {
           </div>
           {hpBar(props.player.hp, props.player.maxHp)}
         </div>
+      </div>
       </div>
       <div ref={fxRootRef} className="absolute inset-0 pointer-events-none" />
       <div className="absolute top-1.5 left-2 text-[10px] font-mono text-parch/70 pointer-events-none">2D mode</div>

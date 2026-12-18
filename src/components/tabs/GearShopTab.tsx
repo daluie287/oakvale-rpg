@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { buy, canEquip, sell, SHOP_STOCK, unequip } from '../../engine/economy.ts';
+import { buy, sell, SHOP_STOCK, unequip, unmetRequirement } from '../../engine/economy.ts';
 import { EQUIP_SLOTS, getItem, sellPrice, TIER_INFO, type EquipSlot } from '../../engine/items.ts';
 import { gearBonuses, type Player } from '../../engine/player.ts';
+import { SKILL_NAMES } from '../../engine/xp.ts';
 import { maxHit, playerMelee } from '../../engine/combat.ts';
 import type { GameApi } from '../../game/useGameState.ts';
 import { fmtNum } from '../../lib/format.ts';
@@ -13,7 +14,7 @@ const SLOT_LABEL: Record<EquipSlot, string> = { weapon: 'Weapon', shield: 'Shiel
 
 export default function GearShopTab({ game }: { game: GameApi }) {
   const { player } = game;
-  const [shopCat, setShopCat] = useState<'food' | 'weapon' | 'armour'>('weapon');
+  const [shopCat, setShopCat] = useState<'food' | 'weapon' | 'armour' | 'tools'>('tools');
   const [sellSel, setSellSel] = useState<number | null>(null);
   const run = (r: { player: Player; ok: boolean; message: string }) => {
     if (r.ok) game.setPlayer(r.player);
@@ -23,6 +24,7 @@ export default function GearShopTab({ game }: { game: GameApi }) {
   const stock = SHOP_STOCK.filter((e) => {
     const d = getItem(e.id);
     if (shopCat === 'food') return d.kind === 'food';
+    if (shopCat === 'tools') return d.kind === 'tool';
     if (shopCat === 'weapon') return d.slot === 'weapon' || d.slot === 'shield';
     return d.slot === 'helm' || d.slot === 'body' || d.slot === 'legs';
   });
@@ -76,26 +78,35 @@ export default function GearShopTab({ game }: { game: GameApi }) {
           </span>
         }
       >
-        <div className="grid grid-cols-3 gap-1.5 mb-2">
-          {(['weapon', 'armour', 'food'] as const).map((c) => (
-            <button key={c} className={`btn text-sm ${shopCat === c ? 'btn-active' : ''}`} onClick={() => setShopCat(c)}>
-              {c === 'weapon' ? 'Weapons' : c === 'armour' ? 'Armour' : 'Food'}
+        <div className="grid grid-cols-4 gap-1.5 mb-2">
+          {(['tools', 'weapon', 'armour', 'food'] as const).map((c) => (
+            <button key={c} className={`btn text-xs px-1 ${shopCat === c ? 'btn-active' : ''}`} onClick={() => setShopCat(c)}>
+              {c === 'weapon' ? 'Weapons' : c === 'armour' ? 'Armour' : c === 'tools' ? 'Pickaxes' : 'Food'}
             </button>
           ))}
         </div>
         <div className="flex flex-col gap-1">
           {stock.map((e) => {
             const d = getItem(e.id);
-            const eq = d.slot ? canEquip(player, d.id) : { ok: true };
+            const unmet = unmetRequirement(player, d.id);
             const afford = player.gp >= e.price;
             return (
-              <div key={e.id} className="flex items-center gap-2 p-1 rounded bg-black/20 border border-edge/60">
+              <div key={e.id} className={`flex items-center gap-2 p-1 rounded bg-black/20 border ${unmet ? 'border-crimson/50' : 'border-edge/60'}`}>
                 <ItemIcon id={d.id} size={32} />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm truncate">{d.name}</div>
+                  {unmet && (
+                    <span className="req-badge" data-testid="req-badge">
+                      Requires {SKILL_NAMES[unmet.skill]} Lv {unmet.level}
+                    </span>
+                  )}
                   <div className="text-[10px] font-mono text-parch-dim">
-                    {d.bonuses ? `A+${d.bonuses.att} S+${d.bonuses.str} D+${d.bonuses.def} · ` : d.heal ? `Heals ${d.heal} · ` : ''}
-                    {d.req && <span className={eq.ok ? '' : 'text-crimson'}>Lv {d.req.level}</span>}
+                    {d.bonuses ? `A+${d.bonuses.att} S+${d.bonuses.str} D+${d.bonuses.def} · ` : d.heal ? `Heals ${d.heal} · ` : d.speed ? `${d.speed}x mining speed · ` : ''}
+                    {d.req && !unmet && (
+                      <span className="text-heal">
+                        {SKILL_NAMES[d.req.skill]} Lv {d.req.level} ✓
+                      </span>
+                    )}
                   </div>
                 </div>
                 <span className={`font-mono text-xs ${afford ? 'text-gold' : 'text-crimson'}`}>{fmtNum(e.price)}</span>

@@ -144,6 +144,26 @@ function glyph(icon: IconId, c: string): ReactNode {
           <path d="M12 14 L14 18 M18 13 L19 19" stroke="#000" />
         </g>
       );
+    case 'ore':
+      return (
+        <g {...stroke}>
+          <path d="M5 20 L8 11 L15 6 L24 8 L28 16 L25 25 L14 27 L7 25 Z" fill="#7a7670" />
+          <path d="M8 11 L15 6 L24 8 L16 13 Z" fill="#9a968e" strokeWidth={0.8} />
+          <path d="M11 15 L15 13 L17 17 L13 19 Z" fill={c} />
+          <path d="M19 18 L23 16 L24 20 L20 22 Z" fill={c} />
+          <path d="M13 22 L15 21 L16 24 L13 24 Z" fill={l} />
+          <path d="M12 14 L14 15" stroke={l} strokeWidth={1} />
+        </g>
+      );
+    case 'pickaxe':
+      return (
+        <g {...stroke}>
+          <path d="M9 27 L23 9" stroke="#120e0a" strokeWidth={4.4} strokeLinecap="round" />
+          <path d="M9 27 L23 9" stroke="#8a6238" strokeWidth={2.6} strokeLinecap="round" />
+          <path d="M5 11 Q14 2 28 6 Q22 6 21 9 Q14 7 5 11 Z" fill={c} />
+          <path d="M5 11 Q14 4 26 6" fill="none" stroke={l} strokeWidth={1} />
+        </g>
+      );
     case 'coins':
       return (
         <g {...stroke}>

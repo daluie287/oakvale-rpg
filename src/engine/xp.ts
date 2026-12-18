@@ -1,4 +1,4 @@
-export const SKILLS = ['attack', 'strength', 'defence', 'hitpoints', 'woodcutting', 'fishing', 'cooking'] as const;
+export const SKILLS = ['attack', 'strength', 'defence', 'hitpoints', 'woodcutting', 'fishing', 'cooking', 'mining'] as const;
 export type SkillId = (typeof SKILLS)[number];
 export const COMBAT_SKILLS: SkillId[] = ['attack', 'strength', 'defence', 'hitpoints'];
 
@@ -10,6 +10,7 @@ export const SKILL_NAMES: Record<SkillId, string> = {
   woodcutting: 'Woodcutting',
   fishing: 'Fishing',
   cooking: 'Cooking',
+  mining: 'Mining',
 };
 
 export const SKILL_SHORT: Record<SkillId, string> = {
@@ -20,6 +21,7 @@ export const SKILL_SHORT: Record<SkillId, string> = {
   woodcutting: 'WC',
   fishing: 'Fish',
   cooking: 'Cook',
+  mining: 'Mine',
 };
 
 export const MAX_LEVEL = 99;

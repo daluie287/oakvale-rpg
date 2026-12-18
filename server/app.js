@@ -8,6 +8,68 @@ import { openDb } from './db.js';
 import { USERNAME_RE, PIN_RE, hashPin, verifyPin, createToken, verifyToken, createRateLimiter, DEFAULT_RATE_LIMITS } from './auth.js';
 import { createPQHub } from './pq-rooms.js';
 
+/** SQLite `PRAGMA user_version` once every stored save is in the v2 format. */
+export const SAVE_SCHEMA_VERSION = 2;
+/** Rows re-sanitized per transaction during the startup migration. */
+export const MIGRATION_BATCH_SIZE = 200;
+
+/**
+ * v1 -> v2 save migration: re-sanitizes stored saves so older saves gain the new skills (Mining at 0 XP)
+ * and the leaderboard Total Level includes all 8 skills.
+ *
+ * Versioned with `PRAGMA user_version`: it runs once per database (later restarts are a single PRAGMA read),
+ * walking the table by primary key in bounded batches — each batch in its own transaction — so memory stays
+ * flat and the write lock is held only briefly. An interrupted run is safe: the version is bumped only after
+ * the last batch, and re-sanitizing is idempotent.
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {Pick<Console,'log'|'warn'|'error'>} logger
+ * @param {{ batchSize?: number }} [opts]
+ * @returns {number} number of rows rewritten
+ */
+export function migrateSaves(db, logger = console, { batchSize = MIGRATION_BATCH_SIZE } = {}) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version >= SAVE_SCHEMA_VERSION) return 0;
+  const limit = Math.max(1, Math.floor(batchSize) || MIGRATION_BATCH_SIZE);
+  const page = db.prepare(
+    'SELECT username_key, data, total_xp, total_level, combat_level FROM saves WHERE username_key > ? ORDER BY username_key LIMIT ?',
+  );
+  const update = db.prepare('UPDATE saves SET data = ?, total_xp = ?, total_level = ?, combat_level = ? WHERE username_key = ?');
+  let changed = 0;
+  let cursor = '';
+  for (;;) {
+    const rows = page.all(cursor, limit);
+    if (!rows.length) break;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        let player = null;
+        try {
+          player = sanitizePlayer(JSON.parse(String(row.data)));
+        } catch {
+          player = null;
+        }
+        if (!player) continue; // unparseable rows are left alone
+        const data = JSON.stringify(player);
+        const tx = totalXp(player);
+        const tl = totalLevel(player);
+        const cl = playerCombatLevel(player);
+        if (data === row.data && tx === row.total_xp && tl === row.total_level && cl === row.combat_level) continue;
+        update.run(data, tx, tl, cl, row.username_key);
+        changed++;
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    cursor = String(rows[rows.length - 1].username_key);
+    if (rows.length < limit) break;
+  }
+  db.exec(`PRAGMA user_version = ${SAVE_SCHEMA_VERSION}`);
+  if (changed) logger.log(`[db] migrated ${changed} save(s) to the v2 format`);
+  return changed;
+}
+
 /**
  * Build the Oakvale RPG backend without listening.
  * @param {{ dbPath?: string, secret?: string, tickMs?: number, distDir?: string, logger?: Pick<Console,'log'|'warn'|'error'>, rng?: () => number,
@@ -49,6 +111,8 @@ export function createServer({
       FROM saves s JOIN users u ON u.username_key = s.username_key
       ORDER BY s.total_xp DESC, s.total_level DESC, s.updated_at ASC LIMIT ?`),
   };
+
+  migrateSaves(db, logger);
 
   const app = express();
   app.disable('x-powered-by');

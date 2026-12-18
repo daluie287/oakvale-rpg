@@ -1,6 +1,7 @@
 import { addItem, capacityFor, countItem, freeSlots, MAX_SAFE_QUANTITY, removeAt, removeItem, safeAdd } from './inventory.ts';
 import { getItem, isItem, sellPrice, type EquipSlot } from './items.ts';
 import { level, MAX_GP, type Player } from './player.ts';
+import type { SkillId } from './xp.ts';
 
 export interface ActionResult {
   player: Player;
@@ -100,6 +101,12 @@ export function withdraw(p: Player, id: string, qty: number | 'all'): ActionResu
 
 // ---------------------------------------------------------------- Equipment
 
+/** The level requirement of an item the player does not meet yet (null if met / none). */
+export function unmetRequirement(p: Player, id: string): { skill: SkillId; level: number } | null {
+  const def = getItem(id);
+  return def.req && level(p, def.req.skill) < def.req.level ? def.req : null;
+}
+
 export function canEquip(p: Player, id: string): { ok: boolean; reason?: string } {
   const def = getItem(id);
   if (!def.slot) return { ok: false, reason: 'You can\u2019t wear that.' };
@@ -149,6 +156,7 @@ export const SHOP_STOCK: ShopEntry[] = [
   'iron_weapon', 'iron_shield', 'iron_helm', 'iron_body', 'iron_legs',
   'steel_weapon', 'steel_shield', 'steel_helm', 'steel_body', 'steel_legs',
   'mithril_weapon', 'mithril_shield', 'mithril_helm',
+  'bronze_pickaxe', 'iron_pickaxe', 'steel_pickaxe', 'mithril_pickaxe', 'rune_pickaxe',
 ].map((id) => ({ id, price: getItem(id).value }));
 
 export function buy(p: Player, id: string, qty = 1): ActionResult {

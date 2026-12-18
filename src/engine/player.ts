@@ -7,6 +7,9 @@ export const MAX_XP = 200_000_000;
 /** Coin pouch cap. */
 export const MAX_GP = MAX_SAFE_QUANTITY;
 
+/** Coins every new adventurer starts with (enough for a Bronze or Iron pickaxe). */
+export const STARTER_GP = 500;
+
 export type CombatStyle = 'accurate' | 'aggressive' | 'defensive';
 
 export interface PlayerStats {
@@ -16,10 +19,12 @@ export interface PlayerStats {
   itemsCooked: number;
   logsCut: number;
   fishCaught: number;
+  oresMined: number;
 }
 
 export interface Player {
-  version: 1;
+  /** Save format version (v2 adds the Mining skill; older saves are migrated by sanitizePlayer). */
+  version: 2;
   name: string;
   xp: Record<SkillId, number>;
   hp: number;
@@ -41,21 +46,24 @@ export function newPlayer(name: string, now = Date.now()): Player {
   inv = addItem(inv, 'shrimp', 3).inv;
   inv = addItem(inv, 'bread', 2).inv;
   return {
-    version: 1,
+    version: 2,
     name,
     xp,
     hp: 10,
-    gp: 50,
+    gp: STARTER_GP,
     inventory: inv,
     bank: {},
     equipment: { weapon: 'bronze_weapon', shield: 'bronze_shield' },
     combatStyle: 'accurate',
     autoEat: true,
-    stats: { kills: {}, deaths: 0, pqClears: 0, itemsCooked: 0, logsCut: 0, fishCaught: 0 },
+    stats: { kills: {}, deaths: 0, pqClears: 0, itemsCooked: 0, logsCut: 0, fishCaught: 0, oresMined: 0 },
     createdAt: now,
     updatedAt: now,
   };
 }
+
+/** Alias used by the v2 spec / docs. */
+export const createNewPlayer = newPlayer;
 
 export function level(p: Player, skill: SkillId): number {
   return levelForXp(p.xp[skill]);
@@ -105,6 +113,7 @@ export function sanitizePlayer(raw: unknown): Player | null {
   /** Whole number in [0, max] (huge / fractional / negative input is clamped or defaulted). */
   const int = (v: unknown, d: number, max = MAX_SAFE_QUANTITY) => Math.min(max, Math.floor(num(v, d)));
   const xpIn = r.xp as Record<string, unknown>;
+  // v1 -> v2 migration: skills missing from older saves (e.g. `mining`) start at 0 XP (level 1).
   for (const s of SKILLS) base.xp[s] = Math.min(MAX_XP, num(xpIn[s], base.xp[s]));
   if (base.xp.hitpoints < HITPOINTS_START_XP) base.xp.hitpoints = HITPOINTS_START_XP;
   base.gp = int(r.gp, base.gp, MAX_GP);
@@ -153,6 +162,7 @@ export function sanitizePlayer(raw: unknown): Player | null {
     base.stats.itemsCooked = int(st.itemsCooked, 0);
     base.stats.logsCut = int(st.logsCut, 0);
     base.stats.fishCaught = int(st.fishCaught, 0);
+    base.stats.oresMined = int(st.oresMined, 0);
     if (st.kills && typeof st.kills === 'object') {
       for (const [k, v] of Object.entries(st.kills as Record<string, unknown>).slice(0, 200)) {
         if (k === '__proto__' || k.length > 40) continue;

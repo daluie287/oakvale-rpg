@@ -1,5 +1,6 @@
 /** Floating combat text (hitsplats, XP drops, heals) as a lightweight DOM overlay. */
-export type FxKind = 'hit' | 'miss' | 'heal' | 'xp' | 'text' | 'swing' | 'hurt' | 'death' | 'revive';
+/** `loot` = small floating item text; `node` = a resource node reacts (tree shake / rock sparks / splash). */
+export type FxKind = 'hit' | 'miss' | 'heal' | 'xp' | 'text' | 'loot' | 'swing' | 'hurt' | 'death' | 'revive' | 'node';
 
 export interface FxEvent {
   id: number;
@@ -35,7 +36,7 @@ export class FxLayer {
   }
 
   spawn(ev: FxEvent) {
-    if (ev.kind !== 'hit' && ev.kind !== 'miss' && ev.kind !== 'heal' && ev.kind !== 'xp' && ev.kind !== 'text') return;
+    if (ev.kind !== 'hit' && ev.kind !== 'miss' && ev.kind !== 'heal' && ev.kind !== 'xp' && ev.kind !== 'text' && ev.kind !== 'loot') return;
     const el = document.createElement('div');
     el.className = 'fx';
     const now = performance.now();
@@ -48,6 +49,11 @@ export class FxLayer {
       const stacked = this.items.filter((i) => i.kind === 'xp' && i.anchor === ev.anchor && now - i.born < 400).length;
       dy = -stacked * 16;
       dx = 18;
+    } else if (ev.kind === 'loot') {
+      el.innerHTML = `<div class="lootdrop">${escapeHtml(ev.text ?? '')}</div>`;
+      life = 1400;
+      dx = -22;
+      dy = 10;
     } else if (ev.kind === 'text') {
       el.innerHTML = `<div class="special-text">${escapeHtml(ev.text ?? '')}</div>`;
       life = 1600;
@@ -81,6 +87,7 @@ export class FxLayer {
       let rise = 0;
       let scale = 1;
       if (it.kind === 'xp') rise = -50 * p;
+      else if (it.kind === 'loot') rise = -36 * p;
       else if (it.kind === 'text') rise = -30 * p;
       else scale = age < 90 ? 0.6 + (age / 90) * 0.5 : age < 160 ? 1.1 - ((age - 90) / 70) * 0.1 : 1;
       const opacity = p > 0.7 ? 1 - (p - 0.7) / 0.3 : 1;

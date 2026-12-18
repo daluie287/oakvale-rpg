@@ -1,7 +1,7 @@
 {
   "name": "oakvale-rpg",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "Oakvale RPG - a mobile-first low-poly 3D retro RPG inspired by classic tick-based MMOs.",
   "engines": {

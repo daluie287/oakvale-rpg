@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { countItem, freeSlots, INVENTORY_SIZE } from '../../engine/inventory.ts';
 import { getItem } from '../../engine/items.ts';
 import { level, playerCombatLevel, totalLevel } from '../../engine/player.ts';
-import { burnChance, FISHING_SPOTS, gatherChance, RECIPES, TREES, type GatherNode } from '../../engine/skilling.ts';
+import {
+  bestPickaxe, burnChance, FISHING_SPOTS, gatherChance, ORE_ROCKS, PICKAXE_IDS, pickaxeHint, RECIPES, skillTickMs, TREES, type GatherNode,
+} from '../../engine/skilling.ts';
 import { levelProgress, SKILL_NAMES, SKILLS, XP_TABLE, levelForXp, MAX_LEVEL, type SkillId } from '../../engine/xp.ts';
 import type { GameApi } from '../../game/useGameState.ts';
 import { api } from '../../lib/api.ts';
@@ -13,7 +15,7 @@ import { Bar, Panel } from '../ui.tsx';
 import { ChatBox } from './CombatTab.tsx';
 
 const SKILL_COLORS: Record<SkillId, string> = {
-  attack: '#b83227', strength: '#3b8a3e', defence: '#2968b8', hitpoints: '#c84a6a', woodcutting: '#7a5a32', fishing: '#4a8ac8', cooking: '#c86a2a',
+  attack: '#b83227', strength: '#3b8a3e', defence: '#2968b8', hitpoints: '#c84a6a', woodcutting: '#7a5a32', fishing: '#4a8ac8', cooking: '#c86a2a', mining: '#8a8a9a',
 };
 
 function Leaderboard({ session }: { session: Session }) {
@@ -72,28 +74,35 @@ function Leaderboard({ session }: { session: Session }) {
 
 export default function SkillsTab({ game, session }: { game: GameApi; session: Session }) {
   const { player, activity } = game;
-  const [open, setOpen] = useState<'woodcutting' | 'fishing' | 'cooking'>('woodcutting');
+  const [open, setOpen] = useState<'woodcutting' | 'fishing' | 'mining' | 'cooking'>('woodcutting');
+  const pick = bestPickaxe(player);
   const busy = activity.type === 'gather' || activity.type === 'cook';
 
   const nodeButton = (n: GatherNode) => {
     const lvl = level(player, n.skill);
     const locked = lvl < n.level;
+    const noPick = n.skill === 'mining' && !pick;
     const active = activity.type === 'gather' && activity.nodeId === n.id;
+    const perAttempt = (skillTickMs(player, n.id) / 1000).toFixed(2);
     return (
       <button
         key={n.id}
         className={`btn flex items-center gap-2 text-left px-2 py-1.5 ${active ? 'btn-active' : ''}`}
-        disabled={locked}
+        disabled={locked || (noPick && !active)}
         onClick={() => (active ? game.stopActivity() : game.startGather(n.id))}
       >
         <ItemIcon id={n.product} size={30} />
         <span className="flex-1">
           <span className="block text-sm">{n.name}</span>
           <span className="block text-[10px] font-mono text-parch-dim">
-            {locked ? `Requires Lv ${n.level}` : `${n.xp} xp · ${Math.round(gatherChance(lvl, n) * 100)}% success`}
+            {locked
+              ? `Requires Lv ${n.level}`
+              : noPick
+                ? 'Needs a pickaxe'
+                : `${n.xp} xp · ${Math.round(gatherChance(lvl, n) * 100)}% · ${perAttempt}s`}
           </span>
         </span>
-        <span className="text-xs">{active ? 'Stop' : locked ? '🔒' : 'Start'}</span>
+        <span className="text-xs">{active ? 'Stop' : locked || noPick ? '🔒' : 'Start'}</span>
       </button>
     );
   };
@@ -126,9 +135,9 @@ export default function SkillsTab({ game, session }: { game: GameApi; session: S
         </div>
       </Panel>
 
-      <div className="grid grid-cols-3 gap-1.5">
-        {(['woodcutting', 'fishing', 'cooking'] as const).map((k) => (
-          <button key={k} className={`btn text-sm ${open === k ? 'btn-active' : ''}`} onClick={() => setOpen(k)}>
+      <div className="grid grid-cols-4 gap-1.5">
+        {(['woodcutting', 'fishing', 'mining', 'cooking'] as const).map((k) => (
+          <button key={k} className={`btn text-xs px-1 ${open === k ? 'btn-active' : ''}`} onClick={() => setOpen(k)}>
             {SKILL_NAMES[k]}
           </button>
         ))}
@@ -139,7 +148,7 @@ export default function SkillsTab({ game, session }: { game: GameApi; session: S
           <div className="flex items-center gap-2">
             <div className="flex-1">
               <div className="text-sm mb-1">
-                {activity.type === 'gather' ? 'Gathering…' : `Cooking ${getItem((activity as { rawId: string }).rawId).name}…`}
+                {activity.type === 'gather' ? (activity.nodeId.endsWith('_rock') ? 'Mining…' : 'Gathering…') : `Cooking ${getItem((activity as { rawId: string }).rawId).name}…`}
                 <span className="text-parch-dim text-xs ml-2 font-mono">
                   Bag {INVENTORY_SIZE - freeSlots(player.inventory)}/{INVENTORY_SIZE}
                 </span>
@@ -161,6 +170,37 @@ export default function SkillsTab({ game, session }: { game: GameApi; session: S
       {open === 'fishing' && (
         <Panel title={`Fishing · Lv ${level(player, 'fishing')}`}>
           <div className="flex flex-col gap-1.5">{FISHING_SPOTS.map(nodeButton)}</div>
+        </Panel>
+      )}
+      {open === 'mining' && (
+        <Panel title={`Mining · Lv ${level(player, 'mining')}`}>
+          <div className="flex items-center gap-2 mb-2 p-1.5 rounded bg-black/30 border border-edge">
+            {pick ? <ItemIcon id={pick.id} size={30} /> : <span className="w-[30px] h-[30px] opacity-30 border border-dashed border-parch-dim rounded" />}
+            <div className="flex-1 min-w-0">
+              <div className="text-sm">{pick ? `Active: ${pick.name}` : 'No usable pickaxe'}</div>
+              <div className="text-[10px] font-mono text-parch-dim">
+                {pick
+                  ? `${pick.speed}x speed (+${Math.round(((pick.speed ?? 1) - 1) * 100)}%) · auto-picked from bag/bank`
+                  : pickaxeHint(player)}
+              </div>
+            </div>
+          </div>
+          <div className="flex gap-1 mb-2 flex-wrap">
+            {PICKAXE_IDS.map((id) => {
+              const d = getItem(id);
+              const owned = player.inventory.some((s) => s?.id === id) || (player.bank[id] ?? 0) > 0;
+              return (
+                <span
+                  key={id}
+                  title={`${d.name} · Lv ${d.req?.level} · ${d.speed}x`}
+                  className={`flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-mono border ${pick?.id === id ? 'border-gold text-gold' : owned ? 'border-edge text-parch' : 'border-edge/40 text-parch-dim opacity-60'}`}
+                >
+                  <ItemIcon id={id} size={16} /> {d.req?.level}
+                </span>
+              );
+            })}
+          </div>
+          <div className="flex flex-col gap-1.5">{ORE_ROCKS.map(nodeButton)}</div>
         </Panel>
       )}
       {open === 'cooking' && (

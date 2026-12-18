@@ -25,8 +25,12 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
     const host = hostRef.current!;
     let sm: SceneManager;
     try {
+      const free = !!propsRef.current.onGround;
       sm = new SceneManager(host, {
         onPick: (key) => propsRef.current.onTarget(key),
+        onResource: free ? (key) => propsRef.current.onResource?.(key) : undefined,
+        onGround: free ? (x, z) => propsRef.current.onGround?.(x, z) : undefined,
+        onArrive: (key) => propsRef.current.onArrive?.(key),
         walkToTarget: propsRef.current.walkToTarget,
       });
     } catch (e) {
@@ -55,8 +59,15 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
         el.style.transform = `translate(${tmp.x}px, ${tmp.y}px) translate(-50%, -100%)`;
       }
     });
+    // Tell the game loop a live 3D scene is walking the player (so actions wait for real arrival);
+    // a hidden page pauses the render loop, so report inactive then and actions start right away.
+    const report = () => propsRef.current.onSceneActive?.(!document.hidden);
+    report();
+    document.addEventListener('visibilitychange', report);
     setReady(true);
     return () => {
+      document.removeEventListener('visibilitychange', report);
+      propsRef.current.onSceneActive?.(false);
       off();
       canvas.removeEventListener('webglcontextlost', onLost);
       fxl.clear();
@@ -85,6 +96,12 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
     sceneRef.current?.setTarget(props.targetKey);
   }, [props.targetKey, ready, props.entities]);
 
+  const actSpot = props.activity?.spot;
+  const actKind = props.activity?.action;
+  useEffect(() => {
+    sceneRef.current?.setActivity(actSpot && actKind ? { spot: actSpot, action: actKind } : null);
+  }, [actSpot, actKind, ready, props.zone]);
+
   // Consume new fx events.
   useEffect(() => {
     const sm = sceneRef.current;
@@ -97,6 +114,7 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
       else if (ev.kind === 'hurt') sm.playHurt(ev.anchor);
       else if (ev.kind === 'death') sm.playDeath(ev.anchor);
       else if (ev.kind === 'revive') sm.revive(ev.anchor);
+      else if (ev.kind === 'node') sm.pulseNode(ev.anchor);
       else fxl.spawn(ev);
     }
   }, [props.fx, ready]);
@@ -141,7 +159,7 @@ export default function WorldViewport3D(props: ViewportProps & { onError: (e: un
       >
         <UiIcon name="camera" size={20} />
       </button>
-      <div className="absolute bottom-2.5 left-2 text-[10px] font-mono text-parch/60 pointer-events-none">drag to rotate · tap to target</div>
+      <div className="absolute bottom-2.5 left-2 text-[10px] font-mono text-parch/60 pointer-events-none">{props.onGround ? 'drag to rotate · tap to walk / fight / gather' : 'drag to rotate · tap to target'}</div>
       {props.progress !== undefined && (
         <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/60">
           <div className="h-full bg-gold" style={{ width: `${Math.round(props.progress * 100)}%`, transition: 'width 0.1s linear' }} />
